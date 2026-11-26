@@ -26,6 +26,8 @@ jobs:
 
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version counts this month's commits
 
       - name: Log in to registry
         env:
@@ -41,12 +43,18 @@ jobs:
           EXTRA_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          # 2026.11-N: the commit's month (UTC), and N its count among that month's commits, so
+          # rebuilding a commit gives the same version and later commits higher ones
+          export TZ=UTC
+          month_start=$(git log -1 --format=%cd --date=format-local:%Y-%m-01T00:00:00Z)
+          version="$(git log -1 --format=%cd --date=format-local:%Y.%m)-$(git rev-list --count --since="$month_start" HEAD)"
+          echo "version $version"
           # one job so the worker build reuses the hub build's go stage
           for pair in hub:nuggets worker:nuggets-worker; do
             target=${pair%%:*} image=$REGISTRY/${pair#*:}
-            tags=("$image:sha-${GITHUB_SHA::7}" "$image:latest")
+            tags=("$image:$version" "$image:sha-${GITHUB_SHA::7}" "$image:latest")
             [ -z "${EXTRA_TAG:-}" ] || tags+=("$image:$EXTRA_TAG")
-            docker build --target "$target" "${tags[@]/#/--tag=}" .
+            docker build --target "$target" --build-arg "VERSION=$version" "${tags[@]/#/--tag=}" .
             for t in "${tags[@]}"; do docker push "$t"; done
             printf 'pushed %s\n' "${tags[@]}"
           done

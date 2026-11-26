@@ -5,7 +5,8 @@
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import FileBrowser from '#lib/components/file-browser.svelte';
 	import MainSidebar from '#lib/components/main-sidebar.svelte';
-	import { getRun, previousRun } from '#lib/pb/collections.ts';
+	import { confirm } from '@ui-sdk/svelte/alert-dialog';
+	import { getRun, previousRun, stopRun } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
 	import { duration, formatBytes, formatDelta, pbDate } from '#lib/format.ts';
 	import { changedFiles, isActive, sizeDelta } from '#lib/overview.ts';
@@ -20,6 +21,28 @@
 	}));
 
 	const active = $derived(run.data ? isActive(run.data) : false);
+
+	// stays "Stopping…" until the run's end arrives over realtime; kopia may take a moment to stop
+	let stopRequested = $state('');
+	const stopping = $derived(active && stopRequested === id);
+	let stopError = $state('');
+	async function stop() {
+		const ok = await confirm({
+			title: 'Stop this run?',
+			description:
+				"Kopia stops where it is and this run fails without a snapshot of the path it's on; finished paths keep theirs. The plan's after command still runs.",
+			confirmLabel: 'Stop'
+		});
+		if (!ok) return;
+		stopError = '';
+		stopRequested = id;
+		try {
+			await stopRun(pb, id);
+		} catch (e) {
+			stopError = (e as Error).message;
+			stopRequested = '';
+		}
+	}
 	let now = $state(Date.now());
 	$effect(() => {
 		if (!active) return;
@@ -109,6 +132,14 @@
 					class={['rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset', pillClass]}
 					role="status">{pillText}</span
 				>
+				{#if active}
+					<button type="button" onclick={stop} disabled={stopping} class="btn btn-danger ml-auto">
+						{stopping ? 'Stopping…' : 'Stop'}
+					</button>
+				{/if}
+				{#if stopError}<p role="alert" class="basis-full text-xs text-destructive">
+						{stopError}
+					</p>{/if}
 			</div>
 			<p class="text-sm text-muted-foreground">
 				{r.status === 'pending' ? 'Asked for' : 'Started'}
@@ -199,6 +230,14 @@
 										<span role="img" aria-label="Succeeded" class="w-4 text-chart-3">✓</span>
 									{/if}
 								</div>
+								{#if !s.finishedAt && s.progress}
+									<p
+										class="truncate pl-[4.75rem] font-mono text-xs text-muted-foreground"
+										title={s.progress}
+									>
+										{s.progress}
+									</p>
+								{/if}
 								{#if s.error}
 									<p
 										class="truncate pl-[4.75rem] font-mono text-xs text-destructive"

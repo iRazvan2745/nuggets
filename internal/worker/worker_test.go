@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,7 +57,7 @@ func TestSnapshotNowWhileRunningFailsPendingRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.running["p1"] = true // a scheduled run is in flight
+	w.running["p1"] = &active{} // a scheduled run is in flight
 	w.snapshot(context.Background(), Plan{ID: "p1", Name: "p"}, "pending1")
 	w.wg.Wait()
 
@@ -65,6 +66,34 @@ func TestSnapshotNowWhileRunningFailsPendingRun(t *testing.T) {
 	}
 	if !strings.Contains(last().Error, "already running") {
 		t.Errorf("error %q, want it to say the plan was already running", last().Error)
+	}
+}
+
+func TestStop(t *testing.T) {
+	client, calls, last := fakeHub(t)
+	w, err := New(client, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancelCause(context.Background())
+	w.running["p1"] = &active{run: "r1", stop: stop}
+
+	w.handle(context.Background(), hubEvent{"stop", []byte(`{"run":"r1"}`)})
+	if !errors.Is(context.Cause(ctx), errStopped) {
+		t.Errorf("cause %v, want the running snapshot stopped", context.Cause(ctx))
+	}
+	if len(calls()) != 0 {
+		t.Errorf("hub calls %q, want none: the stopped run reports its own end", calls())
+	}
+
+	// a run the hub thinks is running but this worker isn't: closed, or it would stay running
+	w.handle(context.Background(), hubEvent{"stop", []byte(`{"run":"r2"}`)})
+	w.wg.Wait()
+	if got, want := strings.Join(calls(), ", "), "PATCH /api/worker/runs/r2 failed"; got != want {
+		t.Errorf("hub calls %q, want %q", got, want)
+	}
+	if !strings.Contains(last().Error, "stopped") {
+		t.Errorf("error %q, want it to say the run was stopped", last().Error)
 	}
 }
 

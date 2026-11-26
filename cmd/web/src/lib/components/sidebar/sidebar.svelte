@@ -64,6 +64,6 @@
     </ScrollArea>
     {#if footer}
         <Separator class="h-px shrink-0 bg-border" />
-        <div class="p-4">{@render footer()}</div>
+        <div class="flex">{@render footer()}</div>
     {/if}
 </aside>

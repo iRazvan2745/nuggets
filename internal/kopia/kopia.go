@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -140,17 +141,23 @@ type Manifest struct {
 	ChangedFiles *int64 `json:"-"`
 }
 
-// Snapshot snapshots path and returns its manifest.
-func (r Repo) Snapshot(ctx context.Context, path string) (Manifest, error) {
+// Snapshot snapshots path and returns its manifest. progress, if set, gets kopia's progress line
+// every couple of seconds, like "0 hashing, 1808 hashed (343.2 MB), … (85.0%) 2s left".
+func (r Repo) Snapshot(ctx context.Context, path string, progress func(string)) (Manifest, error) {
 	var manifest Manifest
 	if path == "" {
 		return manifest, errors.New("empty path") // kopia would snapshot its working directory
 	}
-	out, err := r.run(ctx, "", "snapshot", "create", path, "--json")
-	if err != nil {
+	args := []string{"snapshot", "create", path, "--json"}
+	if progress != nil {
+		// off by default without a terminal
+		args = append(args, "--progress", "--progress-update-interval=2s")
+	}
+	var out bytes.Buffer
+	if err := r.runTo(ctx, "", &out, progress, args...); err != nil {
 		return manifest, err
 	}
-	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&manifest); err != nil {
+	if err := json.NewDecoder(&out).Decode(&manifest); err != nil {
 		return manifest, fmt.Errorf("parse snapshot output: %w", err)
 	}
 	// totals from the root directory summary: where kopia does include stats, their fileCount
@@ -197,12 +204,12 @@ func (r Repo) storedManifest(ctx context.Context, snapshotID string) (storedMani
 
 func (r Repo) run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 	var out bytes.Buffer
-	err := r.runTo(ctx, stdin, &out, args...)
+	err := r.runTo(ctx, stdin, &out, nil, args...)
 	return out.Bytes(), err
 }
 
-// runTo runs kopia with its output streamed to stdout.
-func (r Repo) runTo(ctx context.Context, stdin string, stdout io.Writer, args ...string) error {
+// runTo runs kopia with its output streamed to stdout, and its progress lines, if any, to progress.
+func (r Repo) runTo(ctx context.Context, stdin string, stdout io.Writer, progress func(string), args ...string) error {
 	cmd := exec.CommandContext(ctx, "kopia", append([]string{"--config-file=" + r.ConfigFile}, args...)...)
 	cmd.Env = append(os.Environ(), "KOPIA_CHECK_FOR_UPDATES=false")
 	// on shutdown let kopia stop cleanly instead of SIGKILL mid-upload
@@ -210,16 +217,49 @@ func (r Repo) runTo(ctx context.Context, stdin string, stdout io.Writer, args ..
 	cmd.WaitDelay = time.Minute
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout = stdout
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &stderrWriter{progress: progress}
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		stderr.Write([]byte{'\n'}) // the last line may be unterminated
+		msg := strings.TrimSpace(maintenanceNote.ReplaceAllString(stderr.rest.String(), ""))
 		if len(msg) > maxErrLen {
 			msg = "…" + msg[len(msg)-maxErrLen:]
 		}
 		return fmt.Errorf("kopia %s %s: %w: %s", args[0], args[1], err, msg)
 	}
 	return nil
+}
+
+// progressLine is kopia's progress line after its spinner character; kopia redraws it with \r.
+var progressLine = regexp.MustCompile(`^[|/\-\\*] (\d+ hashing, .*)`)
+
+// maintenanceNote is what kopia prints the first time it uses a repository; errors read better without it.
+var maintenanceNote = regexp.MustCompile(`(?s)NOTE: Kopia will perform quick maintenance.*?for more information\.`)
+
+// stderrWriter hands kopia's progress lines to progress and keeps the rest for error messages.
+type stderrWriter struct {
+	progress func(string)
+	line     []byte
+	rest     bytes.Buffer
+}
+
+func (w *stderrWriter) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b != '\r' && b != '\n' {
+			w.line = append(w.line, b)
+			continue
+		}
+		if m := progressLine.FindSubmatch(bytes.TrimSpace(w.line)); m != nil {
+			if w.progress != nil {
+				w.progress(string(m[1]))
+			}
+		} else if len(bytes.TrimSpace(w.line)) > 0 {
+			w.rest.Write(w.line)
+			w.rest.WriteByte('\n')
+		}
+		w.line = w.line[:0]
+	}
+	return len(p), nil
 }
 
 // RootObject is the object id of a snapshot's root directory, which `show` needs (it won't take a snapshot id).
@@ -237,7 +277,7 @@ func (r Repo) RootObject(ctx context.Context, snapshotID string) (string, error)
 // Show writes the contents of an object path (root object id, optionally /sub/path) to w:
 // a file's bytes, or a directory's listing as kopia's JSON.
 func (r Repo) Show(ctx context.Context, objectPath string, w io.Writer) error {
-	return r.runTo(ctx, "", w, "show", objectPath)
+	return r.runTo(ctx, "", w, nil, "show", objectPath)
 }
 
 // RestoreZip writes a snapshot directory (snapshot id, optionally /sub/path) to target as a zip; target must not exist.

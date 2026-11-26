@@ -3,9 +3,18 @@
 	import { resolve } from '$app/paths';
 	import MainSidebar from '#lib/components/main-sidebar.svelte';
 	import RunHistory from '#lib/components/run-history.svelte';
-	import { listInstances, listPlans, listRuns } from '#lib/pb/collections.ts';
+	import RunProgress from '#lib/components/run-progress.svelte';
+	import { hubVersion, listInstances, listPlans, listRuns } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
-	import { ago, duration, formatBytes, formatDelta, isOnline, pbDate } from '#lib/format.ts';
+	import {
+		ago,
+		duration,
+		formatBytes,
+		formatDelta,
+		isOnline,
+		isOutdated,
+		pbDate
+	} from '#lib/format.ts';
 	import { STRIP, changedFiles, isActive, sizeDelta, summarize } from '#lib/overview.ts';
 	import type { Run } from '#lib/pb/types.ts';
 
@@ -48,7 +57,9 @@
 	const healthy = $derived(
 		(plans.data ?? []).filter((p) => s.plans.has(p.id) && !failingPlans.has(p.id))
 	);
-	const attention = $derived(failing.length + offline.length + never.length);
+	const hub = createQuery(() => ({ queryKey: ['version'], queryFn: () => hubVersion(pb) }));
+	const outdated = $derived((instances.data ?? []).filter((i) => isOutdated(i, hub.data)));
+	const attention = $derived(failing.length + offline.length + never.length + outdated.length);
 	const error = $derived(instances.error ?? plans.error ?? runs.error);
 
 	const name = (r: Run) =>
@@ -141,9 +152,8 @@
 										: `running · ${duration(r.startedAt, new Date(now).toISOString())}`}
 								</span>
 								{#if current}
-									<span class="min-w-0 truncate font-mono text-xs text-muted-foreground">
-										{current.kind === 'path' ? 'snapshotting' : current.kind}
-										{current.name}
+									<span class="min-w-0 flex-1 text-muted-foreground">
+										<RunProgress step={current} />
 									</span>
 								{/if}
 								{#if r.status === 'running' && total}
@@ -216,6 +226,21 @@
 										<span class="text-muted-foreground" aria-hidden="true">○</span>
 										<span class="font-medium">{i.name}</span>
 										<span class="text-muted-foreground">never connected · set up →</span>
+									</a>
+								</li>
+							{/each}
+							{#each outdated as i (i.id)}
+								<li>
+									<a
+										href={resolve('/(app)/instances/[instance]', { instance: i.id })}
+										class="flex items-center gap-3 p-3 hover:bg-muted"
+									>
+										<span class="text-amber-500" aria-hidden="true">↑</span>
+										<span class="font-medium">{i.name}</span>
+										<span class="text-muted-foreground">
+											outdated: runs <span class="font-mono">{i.version || 'an old build'}</span>,
+											hub is <span class="font-mono">{hub.data}</span>
+										</span>
 									</a>
 								</li>
 							{/each}

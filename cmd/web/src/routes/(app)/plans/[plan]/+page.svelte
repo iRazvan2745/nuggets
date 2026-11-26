@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { createQuery } from '@tanstack/svelte-query';
+	import { createQuery, useQueryClient } from '@tanstack/svelte-query';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import RunHistory from '#lib/components/run-history.svelte';
+	import Pause from '@lucide/svelte/icons/pause';
 	import Play from '@lucide/svelte/icons/play';
 	import { getPlan, snapshotNow } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
@@ -13,6 +14,22 @@
 		queryKey: ['plans', id],
 		queryFn: () => getPlan(pb, id)
 	}));
+
+	const queryClient = useQueryClient();
+	let toggling = $state(false);
+	let toggleError = $state('');
+	async function togglePause(paused: boolean) {
+		toggling = true;
+		toggleError = '';
+		try {
+			await pb.collection('plans').update(id, { paused });
+			await queryClient.invalidateQueries({ queryKey: ['plans'] });
+		} catch (e) {
+			toggleError = (e as Error).message;
+		} finally {
+			toggling = false;
+		}
+	}
 
 	// The run itself lands in the history below when it finishes (it refetches every 30s).
 	let starting = $state(false);
@@ -59,6 +76,10 @@
 					<span class="font-mono">{p.paths.join(', ')}</span> → {p.expand?.repository?.name ??
 						p.repository}
 					· <span class="font-mono">{p.schedule}</span>
+					{#if p.paused}<span
+							class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-500"
+							>paused</span
+						>{/if}
 				</p>
 				<p class="text-sm text-muted-foreground">
 					Runs on
@@ -81,11 +102,26 @@
 						<Play class="size-3.5 fill-current" aria-hidden="true" />
 						{starting ? 'Starting…' : 'Snapshot now'}
 					</button>
+					<button
+						type="button"
+						onclick={() => togglePause(!p.paused)}
+						disabled={toggling}
+						title={p.paused
+							? 'Let the schedule fire again'
+							: 'Stop the schedule; snapshot now still works'}
+						class="inline-flex items-center gap-1.5 rounded-md border px-3.5 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
+					>
+						{#if p.paused}<Play class="size-3.5" aria-hidden="true" /> Resume{:else}<Pause
+								class="size-3.5"
+								aria-hidden="true"
+							/> Pause{/if}
+					</button>
 					<a
 						href={resolve('/(app)/plans/[plan]/edit', { plan: id })}
 						class="rounded-md border px-3.5 py-1.5 text-sm hover:bg-muted">Edit</a
 					>
 				</div>
+				{#if toggleError}<p role="alert" class="text-sm text-destructive">{toggleError}</p>{/if}
 				{#if started}
 					<p
 						role="status"

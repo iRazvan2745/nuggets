@@ -3,9 +3,9 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import RunHistory from '#lib/components/run-history.svelte';
-	import { getInstance, listPlans } from '#lib/pb/collections.ts';
+	import { getInstance, hubVersion, listPlans } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
-	import { isOnline, pbDate } from '#lib/format.ts';
+	import { isOnline, isOutdated, pbDate } from '#lib/format.ts';
 
 	const id = $derived(page.params.instance ?? '');
 
@@ -20,6 +20,7 @@
 		const t = setInterval(() => (now = Date.now()), 30_000);
 		return () => clearInterval(t);
 	});
+	const hub = createQuery(() => ({ queryKey: ['version'], queryFn: () => hubVersion(pb) }));
 	const plans = createQuery(() => ({
 		queryKey: ['plans', { instance: id }],
 		queryFn: () => listPlans(pb, id)
@@ -38,7 +39,14 @@
 				<p class="text-sm text-muted-foreground">
 					{isOnline(instance.data, now) ? 'Online' : 'Offline'} · last seen
 					{pbDate(instance.data.lastHealthCheckAt)?.toLocaleString() ?? 'never'}
+					{#if instance.data.version}· <span class="font-mono">{instance.data.version}</span>{/if}
 				</p>
+				{#if isOutdated(instance.data, hub.data)}
+					<p class="text-sm text-amber-500">
+						Outdated: the hub runs <span class="font-mono">{hub.data}</span>. Pull the new
+						<span class="font-mono">nuggets-worker</span> image on this machine and restart it.
+					</p>
+				{/if}
 			</div>
 			<a
 				href={resolve('/(app)/instances/[instance]/edit', { instance: id })}
@@ -75,6 +83,7 @@
 									<span class="font-mono">{p.paths.join(', ')}</span> → {p.expand?.repository
 										?.name ?? p.repository}
 									· <span class="font-mono">{p.schedule}</span>
+									{#if p.paused}<span class="text-amber-500">· paused</span>{/if}
 								</div>
 							</a>
 						</li>

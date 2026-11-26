@@ -98,6 +98,16 @@ export async function previousRun(pb: TypedPocketBase, run: Run) {
 }
 
 /** Whether a repository's storage holds a kopia repository, checked live by a connected worker. */
+/** Stops a pending or running run; its end arrives over realtime. */
+export function stopRun(pb: TypedPocketBase, id: string) {
+	return pb.send(`/api/nuggets/runs/${id}/stop`, { method: 'POST' });
+}
+
+/** The hub's build, like 2026.11-3, or 'dev'. */
+export async function hubVersion(pb: TypedPocketBase) {
+	return (await pb.send<{ version: string }>('/api/nuggets/version', {})).version;
+}
+
 export function repositoryStatus(pb: TypedPocketBase, id: string) {
 	return pb.send<{ initialized: boolean }>(`/api/nuggets/repositories/${id}/status`, {});
 }

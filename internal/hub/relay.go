@@ -13,6 +13,8 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/security"
 	"github.com/pocketbase/pocketbase/tools/types"
+
+	"pkg.bar/nuggets/internal/version"
 )
 
 // Workers keep one event stream open to the hub (GET /api/worker/events), so the hub can push
@@ -155,6 +157,12 @@ func (r *relay) events(e *core.RequestEvent) error {
 	}
 	if err := heartbeat(e.App, inst.Id); err != nil {
 		return err
+	}
+	// the worker's build, to spot outdated instances; workers from before this send none
+	if v := e.Request.Header.Get(version.Header); v != inst.GetString("version") {
+		if _, err := e.App.NonconcurrentDB().Update("instances", dbx.Params{"version": v}, dbx.HashExp{"id": inst.Id}).Execute(); err != nil {
+			return err
+		}
 	}
 	if err := write("plans", plans); err != nil {
 		return nil // worker went away

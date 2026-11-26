@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 import type { Instance } from './pb/types';
-import { ago, duration, formatBytes, formatDelta, isOnline, pbDate } from './format';
+import { ago, duration, formatBytes, formatDelta, isOnline, isOutdated, pbDate } from './format';
 
 describe('format', () => {
 	test('formatBytes', () => {
@@ -15,6 +15,19 @@ describe('format', () => {
 		expect(isOnline(at('2026-01-02 03:09:00.000Z'), now)).toBe(true);
 		expect(isOnline(at('2026-01-02 03:07:00.000Z'), now)).toBe(false);
 		expect(isOnline(at(''), now)).toBe(false);
+	});
+	test('isOutdated', () => {
+		const w = (version: string, lastHealthCheckAt = '2026-01-02 03:09:00.000Z') =>
+			({ version, lastHealthCheckAt }) as Instance;
+		expect(isOutdated(w('2026.11-3'), '2026.11-4')).toBe(true);
+		expect(isOutdated(w('2026.11-30'), '2026.12-1')).toBe(true); // month beats build number
+		expect(isOutdated(w('2026.11-10'), '2026.11-9')).toBe(false); // numeric, not string order
+		expect(isOutdated(w('2026.11-4'), '2026.11-4')).toBe(false);
+		expect(isOutdated(w(''), '2026.11-4')).toBe(true); // too old to report
+		expect(isOutdated(w('', ''), '2026.11-4')).toBe(false); // never connected
+		expect(isOutdated(w('dev'), '2026.11-4')).toBe(false);
+		expect(isOutdated(w('2026.11-3'), 'dev')).toBe(false);
+		expect(isOutdated(w('2026.11-3'), undefined)).toBe(false); // hub version not loaded yet
 	});
 	test('ago', () => {
 		const now = Date.parse('2026-01-02T03:10:00Z');

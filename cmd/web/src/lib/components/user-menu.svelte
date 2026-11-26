@@ -25,7 +25,7 @@
 <Menu>
     <MenuTrigger
         aria-label={`Account: ${email}`}
-        class="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-muted data-open:bg-muted"
+        class="flex w-full items-center gap-2 px-4 py-5 text-sm hover:bg-muted focus-visible:bg-muted data-open:bg-muted"
     >
         <CircleUser
             class="size-4 shrink-0 text-muted-foreground"

@@ -7,6 +7,21 @@ export const pbDate = (s: string) => (s ? new Date(s.replace(' ', 'T')) : null);
 export const isOnline = (i: Instance, now = Date.now()) =>
 	now - (pbDate(i.lastHealthCheckAt)?.getTime() ?? 0) < 2 * 60_000;
 
+// 2026.11-3 as a sortable number; null for anything else, like 'dev' builds
+const versionKey = (v: string) => {
+	const m = /^(\d{4})\.(\d{2})-(\d+)$/.exec(v);
+	return m ? Number(m[1]) * 1e8 + Number(m[2]) * 1e6 + Number(m[3]) : null;
+};
+
+/** Whether an instance's worker is an older build than the hub; dev builds never are. */
+export function isOutdated(i: Instance, hub: string | undefined) {
+	const h = versionKey(hub ?? '');
+	if (h === null || !i.lastHealthCheckAt) return false;
+	if (!i.version) return true; // from before workers reported their version
+	const w = versionKey(i.version);
+	return w !== null && w < h;
+}
+
 const rtf = new Intl.RelativeTimeFormat(undefined, { style: 'narrow' });
 /** "2h ago"-style age of a date, 'never' for null. */
 export function ago(d: Date | null, now = Date.now()) {

@@ -23,7 +23,7 @@ const maxRunErrLen = 20000
 // It fills the run's outcome and one step per stage; one failed path fails the run but the other paths still go.
 // progress, if set, is called as each step starts and ends, with run showing the steps so far.
 func execute(ctx context.Context, p Plan, allowCommands bool, run *Run,
-	snapshot func(context.Context, string) (kopia.Manifest, error),
+	snapshot func(context.Context, string, func(string)) (kopia.Manifest, error),
 	command func(context.Context, string) error,
 	progress func(),
 ) {
@@ -62,7 +62,11 @@ func execute(ctx context.Context, p Plan, allowCommands bool, run *Run,
 				break
 			}
 			err := step("path", path, func(s *Step) error {
-				m, err := snapshot(ctx, path)
+				// shown while the step runs; the finished step (s) carries none
+				m, err := snapshot(ctx, path, func(line string) {
+					run.Steps[len(run.Steps)-1].Progress = line
+					progress()
+				})
 				if err != nil {
 					return err
 				}

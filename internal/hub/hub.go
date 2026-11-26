@@ -3,6 +3,7 @@ package hub
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/cron"
+
+	"pkg.bar/nuggets/internal/version"
 )
 
 // Register binds the hub's hooks and routes to app.
@@ -50,9 +53,13 @@ func Register(app core.App) {
 		n := se.Router.Group("/api/nuggets")
 		n.POST("/plans/{id}/snapshot", r.snapshotNow).Bind(apis.RequireSuperuserAuth())
 		n.GET("/runs/{id}/files", r.files).Bind(apis.RequireSuperuserAuth())
+		n.POST("/runs/{id}/stop", r.stopRun).Bind(apis.RequireSuperuserAuth())
 		n.GET("/repositories/{id}/status", r.repositoryJob("check", time.Minute)).Bind(apis.RequireSuperuserAuth())
 		n.POST("/repositories/{id}/init", r.repositoryJob("init", 2*time.Minute)).Bind(apis.RequireSuperuserAuth())
 		n.GET("/runs/{id}/download", r.download) // checks its own auth, see download
+		n.GET("/version", func(e *core.RequestEvent) error {
+			return e.JSON(http.StatusOK, map[string]string{"version": version.Version})
+		}).Bind(apis.RequireSuperuserAuth())
 		return se.Next()
 	})
 }

@@ -18,8 +18,9 @@
 	import { resolve } from '$app/paths';
 	import { listRuns } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
-	import { formatBytes, formatDelta, pbDate } from '#lib/format.ts';
+	import { duration, formatBytes, formatDelta, pbDate } from '#lib/format.ts';
 	import { changedFiles, isActive, sizeDelta } from '#lib/overview.ts';
+	import RunProgress from './run-progress.svelte';
 
 	let { filter, table = true }: { filter: { instance?: string; plan?: string }; table?: boolean } =
 		$props();
@@ -34,6 +35,13 @@
 	// Oldest first so lines draw left to right.
 	// Charts and counts are about finished runs; pending and running ones only head the table.
 	const active = $derived((runs.data?.items ?? []).filter(isActive));
+	// running rows show their elapsed time
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!active.length) return;
+		const t = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(t);
+	});
 	const rows = $derived(
 		(runs.data?.items ?? [])
 			.filter((r) => !isActive(r))
@@ -46,9 +54,7 @@
 					? (r.expand?.instance?.name ?? r.instance)
 					: filter.instance
 						? (r.expand?.plan?.name ?? r.plan)
-						: `${r.expand?.plan?.name ?? r.plan} @ ${r.expand?.instance?.name ?? r.instance}`,
-				seconds:
-					((pbDate(r.finishedAt)?.getTime() ?? 0) - (pbDate(r.startedAt)?.getTime() ?? 0)) / 1000
+						: `${r.expand?.plan?.name ?? r.plan} @ ${r.expand?.instance?.name ?? r.instance}`
 			}))
 			.reverse()
 	);
@@ -284,12 +290,19 @@
 										></span>{r.status}
 									</span>
 								</td>
-								<td class="p-2 text-muted-foreground" colspan="4">
-									{r.status === 'pending'
-										? 'waiting for the instance to start it'
-										: current
-											? `${current.kind === 'path' ? 'snapshotting' : current.kind} ${current.name}`
-											: 'starting'}
+								<td class="p-2 whitespace-nowrap tabular-nums">
+									{r.status === 'running'
+										? duration(r.startedAt, new Date(now).toISOString())
+										: '—'}
+								</td>
+								<td class="max-w-0 p-2 text-muted-foreground" colspan="3">
+									{#if r.status === 'pending'}
+										waiting for the instance to start it
+									{:else if current}
+										<RunProgress step={current} />
+									{:else}
+										starting
+									{/if}
 								</td>
 							</tr>
 						{/each}
@@ -317,10 +330,12 @@
 										{r.series}
 									{/if}
 								</td>
-								<td class={['p-2', r.status === 'failed' && 'text-destructive']}>
+								<td class={['p-2', r.status === 'failed' ? 'text-destructive' : 'text-chart-3']}>
 									{r.status}
 								</td>
-								<td class="p-2">{r.seconds.toFixed(1)}s</td>
+								<td class="p-2 whitespace-nowrap tabular-nums">
+									{duration(r.startedAt, r.finishedAt)}
+								</td>
 								<td class="p-2 whitespace-nowrap">
 									{r.size ? formatBytes(r.size) : '—'}
 									{#if delta !== null}
@@ -330,10 +345,12 @@
 									{/if}
 								</td>
 								<td class="p-2 whitespace-nowrap">
-									{r.fileCount || '—'}
+									{r.fileCount ? r.fileCount.toLocaleString() : '—'}
 									{#if changed !== null}
 										<span class="text-xs text-muted-foreground" title="new or modified files"
-											>{changed.toLocaleString()} changed</span
+											>{changed === r.fileCount
+												? 'all new'
+												: `${changed.toLocaleString()} changed`}</span
 										>
 									{/if}
 								</td>

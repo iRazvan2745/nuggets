@@ -36,7 +36,7 @@ type Worker struct {
 	repoErr map[string]error  // repo id -> why its last connect failed, for runs to show
 
 	mu      sync.Mutex
-	running map[string]bool // plan ids with a snapshot in flight
+	running map[string]*active // plan id -> its snapshot in flight
 	wg      sync.WaitGroup
 	roots   sync.Map // snapshot id -> root object id; snapshots never change
 }
@@ -46,8 +46,17 @@ func New(hub *Client, stateDir string) (*Worker, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, repoErr: map[string]error{}, running: map[string]bool{}}, nil
+	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, repoErr: map[string]error{}, running: map[string]*active{}}, nil
 }
+
+// active is a snapshot in flight.
+type active struct {
+	run  string // the hub's run id, once there is one
+	stop context.CancelCauseFunc
+}
+
+// errStopped is a run's error when someone stopped it from the dashboard.
+var errStopped = errors.New("stopped from nuggets")
 
 type hubEvent struct {
 	name string
@@ -135,6 +144,24 @@ func (w *Worker) handle(ctx context.Context, ev hubEvent) {
 				w.finish(ctx, Plan{Name: msg.Plan}, msg.Run, Run{Plan: msg.Plan, Status: "failed", Error: "the plan isn't assigned to this instance any more", StartedAt: now(), FinishedAt: now()})
 			}()
 		}
+	case "stop": // from the run's page
+		var msg struct{ Run string }
+		json.Unmarshal(ev.data, &msg)
+		w.mu.Lock()
+		for _, a := range w.running {
+			if a.run == msg.Run {
+				a.stop(errStopped) // kopia gets SIGINT; the run then finishes as failed
+				w.mu.Unlock()
+				return
+			}
+		}
+		w.mu.Unlock()
+		// not running here: its end never reached the hub, or it ended just now (then the hub refuses this)
+		w.wg.Add(1)
+		go func() {
+			defer w.wg.Done()
+			w.finish(ctx, Plan{Name: "run " + msg.Run}, msg.Run, Run{Status: "failed", Error: errStopped.Error() + "; it wasn't running on this instance", StartedAt: now(), FinishedAt: now()})
+		}()
 	case "job":
 		var j Job
 		if err := json.Unmarshal(ev.data, &j); err != nil {
@@ -307,6 +334,9 @@ func policyVersion(p Plan) string {
 
 func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
 	for _, p := range w.plans {
+		if p.Paused {
+			continue
+		}
 		s, err := cron.NewSchedule(p.Schedule)
 		if err != nil {
 			log.Printf("plan %s: %v", p.Name, err)
@@ -325,7 +355,7 @@ func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
 func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.running[p.ID] {
+	if w.running[p.ID] != nil {
 		log.Printf("plan %s: still running, skipping", p.Name)
 		if runID != "" { // or the hub's pending run would wait forever
 			w.wg.Add(1)
@@ -336,7 +366,9 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 		}
 		return
 	}
-	w.running[p.ID] = true
+	runCtx, stop := context.WithCancelCause(ctx)
+	a := &active{run: runID, stop: stop}
+	w.running[p.ID] = a
 	w.wg.Add(1)
 	// read here, not in the goroutine: reconcile writes `applied` on this goroutine
 	policySet := w.applied["plan:"+p.ID] == policyVersion(p)
@@ -354,6 +386,7 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 			w.mu.Lock()
 			delete(w.running, p.ID)
 			w.mu.Unlock()
+			stop(nil)
 		}()
 
 		log.Printf("plan %s: snapshot %s", p.Name, strings.Join(p.Paths, " "))
@@ -369,6 +402,9 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 		if err != nil {
 			log.Printf("plan %s: report start: %v", p.Name, err)
 		}
+		w.mu.Lock()
+		a.run = id // a scheduled run only now has one
+		w.mu.Unlock()
 		progress := func() {
 			if id == "" {
 				return
@@ -379,7 +415,11 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 		}
 
 		if policySet {
-			execute(ctx, p, w.AllowCommands, &run, w.repo(p.Expand.Repository.ID).Snapshot, runCommand, progress)
+			execute(runCtx, p, w.AllowCommands, &run, w.repo(p.Expand.Repository.ID).Snapshot, runCommand, progress)
+			// the steps keep what each one hit; the run's error says why
+			if errors.Is(context.Cause(runCtx), errStopped) {
+				run.Status, run.Error = "failed", errStopped.Error()
+			}
 		} else {
 			// a half-applied policy may have lost its ignore rules, so snapshotting could back up excluded files
 			run.Status, run.Error = "failed", notReady

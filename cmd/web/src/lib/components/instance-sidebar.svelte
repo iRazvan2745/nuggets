@@ -4,15 +4,17 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { Sidebar, SidebarItem } from '#lib/components/sidebar/index.ts';
-	import { listInstances } from '#lib/pb/collections.ts';
+	import { hubVersion, listInstances } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
-	import { isOnline } from '#lib/format.ts';
+	import { isOnline, isOutdated } from '#lib/format.ts';
 
 	const instances = createQuery(() => ({
 		queryKey: ['instances'],
 		queryFn: () => listInstances(pb),
 		refetchInterval: 30_000 // keep the online dots current
 	}));
+
+	const hub = createQuery(() => ({ queryKey: ['version'], queryFn: () => hubVersion(pb) }));
 
 	// isOnline compares against the clock, so tick it even when refetched data is unchanged.
 	let now = $state(Date.now());
@@ -66,6 +68,9 @@
 					</span>
 				{/snippet}
 				{i.name}
+				{#if isOutdated(i, hub.data)}
+					<span class="text-xs text-amber-500" title="Older build than the hub's">outdated</span>
+				{/if}
 			</SidebarItem>
 		{/each}
 	{/if}

@@ -64,7 +64,34 @@ func (r *relay) snapshotNow(e *core.RequestEvent) error {
 	return e.JSON(http.StatusOK, map[string][]string{"started": started, "offline": offline, "busy": busy})
 }
 
-var hexID = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+// stopRun stops a pending or running run. Its worker stops it and reports it failed; with the
+// instance offline nothing would ever report it, so the hub fails it itself (which also clears a
+// run stuck as running after its worker gave up reporting it).
+func (r *relay) stopRun(e *core.RequestEvent) error {
+	run, err := e.App.FindRecordById("runs", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("run not found", nil)
+	}
+	status := run.GetString("status")
+	if status != "pending" && status != "running" {
+		return e.BadRequestError("the run already finished", nil)
+	}
+	if r.send(run.GetString("instance"), event{"stop", map[string]string{"run": run.Id}}) {
+		return e.NoContent(http.StatusAccepted)
+	}
+	run.Set("status", "failed")
+	run.Set("error", map[string]string{
+		"pending": "stopped from nuggets before it started",
+		"running": "stopped from nuggets while its instance was offline",
+	}[status])
+	run.Set("finishedAt", types.NowDateTime())
+	if err := e.App.Save(run); err != nil {
+		return err
+	}
+	return e.NoContent(http.StatusNoContent)
+}
+
+var hexID =regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 
 // snapshotRequest checks a browser's ?snapshot=&path= against the run; both end up as kopia arguments.
 func snapshotRequest(e *core.RequestEvent) (run *core.Record, repository, snapshot, rel string, err error) {

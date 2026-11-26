@@ -13,7 +13,7 @@ import (
 )
 
 func TestExecute(t *testing.T) {
-	snap := func(_ context.Context, path string) (kopia.Manifest, error) {
+	snap := func(_ context.Context, path string, _ func(string)) (kopia.Manifest, error) {
 		var m kopia.Manifest
 		if path == "/bad" {
 			return m, errors.New("boom")
@@ -67,7 +67,7 @@ func TestExecute(t *testing.T) {
 }
 
 func TestExecuteCapsError(t *testing.T) {
-	long := func(_ context.Context, path string) (kopia.Manifest, error) {
+	long := func(_ context.Context, path string, _ func(string)) (kopia.Manifest, error) {
 		return kopia.Manifest{}, errors.New(strings.Repeat("x", 15000))
 	}
 	var run Run
@@ -80,7 +80,9 @@ func TestExecuteCapsError(t *testing.T) {
 func TestExecuteRunsAfterCommandOnShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // shutdown arrived mid-run
-	snap := func(ctx context.Context, _ string) (kopia.Manifest, error) { return kopia.Manifest{}, ctx.Err() }
+	snap := func(ctx context.Context, _ string, _ func(string)) (kopia.Manifest, error) {
+		return kopia.Manifest{}, ctx.Err()
+	}
 	var after error = errors.New("not run")
 	command := func(ctx context.Context, _ string) error { after = ctx.Err(); return after }
 	var run Run
@@ -116,7 +118,7 @@ func TestRunCommand(t *testing.T) {
 }
 
 func TestExecuteSteps(t *testing.T) {
-	snap := func(_ context.Context, path string) (kopia.Manifest, error) {
+	snap := func(_ context.Context, path string, _ func(string)) (kopia.Manifest, error) {
 		var m kopia.Manifest
 		if path == "/bad" {
 			return m, errors.New("boom")
@@ -168,7 +170,7 @@ func TestExecuteSteps(t *testing.T) {
 
 func TestExecuteReportsProgress(t *testing.T) {
 	changed := int64(7)
-	snap := func(context.Context, string) (kopia.Manifest, error) {
+	snap := func(context.Context, string, func(string)) (kopia.Manifest, error) {
 		return kopia.Manifest{ID: "x", ChangedFiles: &changed}, nil
 	}
 	var run Run

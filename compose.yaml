@@ -28,4 +28,3 @@ services:
 
 volumes:
   nuggets-data: {}
-  worker-state: {}

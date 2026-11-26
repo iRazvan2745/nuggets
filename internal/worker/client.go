@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"pkg.bar/nuggets/internal/version"
 )
 
 // Repository is a kopia repository as served by the hub.
@@ -27,6 +29,7 @@ type Plan struct {
 	Name     string   `json:"name"`
 	Paths    []string `json:"paths"`
 	Schedule string   `json:"schedule"`
+	Paused   bool     `json:"paused"` // the schedule doesn't fire; snapshot now still runs it
 	// kopia policy options, set on every path
 	Ignore           []string `json:"ignore"`
 	Compression      string   `json:"compression"`
@@ -72,6 +75,7 @@ type Step struct {
 	Size         int64  `json:"size,omitempty"`
 	FileCount    int64  `json:"fileCount,omitempty"`
 	ChangedFiles *int64 `json:"changedFiles,omitempty"` // new or modified files; absent when unknown
+	Progress     string `json:"progress,omitempty"`     // kopia's latest progress line while a path snapshots
 }
 
 // Client talks to the hub's /api/worker routes as one instance.
@@ -100,6 +104,7 @@ func (c *Client) Events(ctx context.Context, fresh bool, fn func(name string, da
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set(version.Header, version.Version)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

@@ -7,6 +7,7 @@ export interface Instance extends RecordModel {
 	name: string;
 	token: string;
 	lastHealthCheckAt: string; // '' until the worker first polls
+	version: string; // the worker's build, like 2026.11-3; '' from workers older than version reporting
 	created: string;
 	updated: string;
 }
@@ -24,6 +25,7 @@ export interface Plan extends RecordModel {
 	repository: string;
 	paths: string[];
 	schedule: string;
+	paused: boolean; // the schedule doesn't fire; snapshot now still runs it
 	// kopia policy, set on every path; "" / false / [] inherit kopia's defaults
 	ignore: string[];
 	compression: string;
@@ -84,6 +86,7 @@ export interface Step {
 	size?: number;
 	fileCount?: number;
 	changedFiles?: number; // new or modified files; absent on older runs
+	progress?: string; // kopia's latest progress line while a path snapshots
 }
 
 /** A directory entry from kopia's listing (GET /api/nuggets/runs/{id}/files). */

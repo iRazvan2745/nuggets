@@ -13,9 +13,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+# CI passes a date version like 2026.11-3 (see internal/version); hub and worker from one commit match
+ARG VERSION=dev
 # pocketbase's sqlite driver is pure Go, so both binaries are static
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/nuggets ./cmd/nuggets \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
+RUN ldflags="-s -w -X pkg.bar/nuggets/internal/version.Version=$VERSION" \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="$ldflags" -o /out/nuggets ./cmd/nuggets \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="$ldflags" -o /out/worker ./cmd/worker
 
 FROM alpine:3.22 AS hub
 RUN apk add --no-cache ca-certificates

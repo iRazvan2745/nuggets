@@ -33,9 +33,8 @@
             <SidebarItem
                 href={resolve("/(app)/plans/[plan]", { plan: p.id })}
                 current={page.params.plan === p.id}
-                description={(p.expand?.instances ?? [])
-                    .map((i) => i.name)
-                    .join(", ")}
+                description={(p.paused ? "Paused · " : "") +
+                    (p.expand?.instances ?? []).map((i) => i.name).join(", ")}
             >
                 {p.name}
             </SidebarItem>
