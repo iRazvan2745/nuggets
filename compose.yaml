@@ -1,7 +1,16 @@
-# Hub plus a worker that backs up this machine. First `docker compose up -d`, open
-# http://localhost:8090/_/ to create the superuser, create an instance in the UI and put its
-# token in .env as WORKER_TOKEN=..., then `docker compose up -d` again to start the worker.
-# The worker exits until WORKER_TOKEN is set. Workers on other machines need only the worker service, with HUB_URL pointed at the hub.
+
+x-worker-env: &worker-env
+  HUB_URL: http://nuggets.internal:8090
+  # lets plans run their before/after commands inside this container
+  ALLOW_COMMANDS: false
+
+x-worker: &worker
+  image: pkg.bar/nuggets-worker:latest
+  restart: unless-stopped
+  volumes:
+    # plan paths are container paths: back up /host/<path>; read-only, restores are zip downloads
+    - /:/host:ro
+
 services:
   nuggets:
     image: pkg.bar/nuggets:latest
@@ -11,20 +20,11 @@ services:
     volumes:
       - nuggets-data:/pb_data
 
-  worker:
-    image: pkg.bar/nuggets-worker:latest
-    restart: unless-stopped
-    depends_on:
-      - nuggets
+  nuggets-worker:
+    <<: *worker
     environment:
-      HUB_URL: http://nuggets:8090
-      TOKEN: ${WORKER_TOKEN:-}
-      # lets plans run their before/after commands inside this container
-      ALLOW_COMMANDS: ${ALLOW_COMMANDS:-false}
-    volumes:
-      - worker-state:/state
-      # plan paths are container paths: back up /host/<path>; read-only, restores are zip downloads
-      - /:/host:ro
+      <<: *worker-env
+      TOKEN: BLAH
 
 volumes:
   nuggets-data: {}

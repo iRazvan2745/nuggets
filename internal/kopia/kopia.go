@@ -30,10 +30,27 @@ type Retention struct {
 	Latest, Hourly, Daily, Weekly, Monthly, Annual int
 }
 
-// Connect connects using a token from `kopia repository status -t -s`. Safe to repeat.
+// Connect connects using a token from `kopia repository status -t -s` (or one the hub's form built),
+// creating the repository first if its storage holds none yet. Safe to repeat.
 func (r Repo) Connect(ctx context.Context, token string) error {
 	// token via stdin: it holds the repo password and argv is visible in ps
 	_, err := r.run(ctx, token, "repository", "connect", "from-config", "--token-stdin")
+	if err == nil || !strings.Contains(err.Error(), "repository not initialized") {
+		return err
+	}
+	// create refuses storage that already holds anything, so it can't overwrite a repository
+	if _, err := r.run(ctx, token, "repository", "create", "from-config", "--token-stdin"); err != nil {
+		return err
+	}
+	// Workers given a new plan get it at the same moment, so two can both see the bucket empty and
+	// create; the last write wins. Reconnecting after the others have written picks up the winner.
+	// shortcut: assumes concurrent creates land within this delay; have the hub pick one creator if not
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(15 * time.Second):
+	}
+	_, err = r.run(ctx, token, "repository", "connect", "from-config", "--token-stdin")
 	return err
 }
 
