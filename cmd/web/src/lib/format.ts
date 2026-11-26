@@ -7,8 +7,37 @@ export const pbDate = (s: string) => (s ? new Date(s.replace(' ', 'T')) : null);
 export const isOnline = (i: Instance, now = Date.now()) =>
 	now - (pbDate(i.lastHealthCheckAt)?.getTime() ?? 0) < 2 * 60_000;
 
+const rtf = new Intl.RelativeTimeFormat(undefined, { style: 'narrow' });
+/** "2h ago"-style age of a date, 'never' for null. */
+export function ago(d: Date | null, now = Date.now()) {
+	if (!d) return 'never';
+	const s = (d.getTime() - now) / 1000;
+	for (const [unit, n] of [
+		['day', 86_400],
+		['hour', 3_600],
+		['minute', 60]
+	] as const)
+		if (Math.abs(s) >= n) return rtf.format(Math.round(s / n), unit);
+	return 'just now';
+}
+
 const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 export function formatBytes(n: number) {
 	const i = n > 0 ? Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1) : 0;
 	return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
 }
+
+/** Time between two PocketBase dates, like "41s" or "3m 12s". */
+export function duration(from: string, to: string) {
+	const sec = Math.max(
+		0,
+		Math.round(((pbDate(to)?.getTime() ?? 0) - (pbDate(from)?.getTime() ?? 0)) / 1000)
+	);
+	if (sec < 60) return `${sec}s`;
+	if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+	return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+}
+
+/** A signed size change, like "+1.2 GB" or "−300.0 MB". */
+export const formatDelta = (n: number) =>
+	n === 0 ? '±0 B' : `${n > 0 ? '+' : '−'}${formatBytes(Math.abs(n))}`;

@@ -3,10 +3,12 @@ package worker
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/pocketbase/pocketbase/tools/types"
 
 	"pkg.bar/nuggets/internal/kopia"
 )
@@ -18,12 +20,31 @@ const commandTimeout = 5 * time.Minute
 const maxRunErrLen = 20000
 
 // execute runs one plan: the before command, a snapshot of every path, then the after command.
-// It fills the run's outcome; one failed path fails the run but the other paths still go.
+// It fills the run's outcome and one step per stage; one failed path fails the run but the other paths still go.
+// progress, if set, is called as each step starts and ends, with run showing the steps so far.
 func execute(ctx context.Context, p Plan, allowCommands bool, run *Run,
 	snapshot func(context.Context, string) (kopia.Manifest, error),
 	command func(context.Context, string) error,
+	progress func(),
 ) {
+	if progress == nil {
+		progress = func() {}
+	}
 	var errs, ids []string
+	// step times a stage and records it, unfinished while it runs; a failed stage's error also fails the run
+	step := func(kind, name string, f func(*Step) error) error {
+		run.Steps = append(run.Steps, Step{Kind: kind, Name: name, StartedAt: now()})
+		progress()
+		s := run.Steps[len(run.Steps)-1]
+		err := f(&s)
+		s.FinishedAt = now()
+		if err != nil {
+			s.Error = err.Error()
+		}
+		run.Steps[len(run.Steps)-1] = s
+		progress()
+		return err
+	}
 	switch {
 	case (p.BeforeCommand != "" || p.AfterCommand != "") && !allowCommands:
 		errs = append(errs, "plan has before/after commands, but this worker doesn't run commands (set ALLOW_COMMANDS=true)")
@@ -32,7 +53,7 @@ func execute(ctx context.Context, p Plan, allowCommands bool, run *Run,
 	default:
 		before := true
 		if p.BeforeCommand != "" {
-			if err := command(ctx, p.BeforeCommand); err != nil {
+			if err := step("before", p.BeforeCommand, func(*Step) error { return command(ctx, p.BeforeCommand) }); err != nil {
 				errs, before = append(errs, "before command: "+err.Error()), false
 			}
 		}
@@ -40,18 +61,27 @@ func execute(ctx context.Context, p Plan, allowCommands bool, run *Run,
 			if !before {
 				break
 			}
-			m, err := snapshot(ctx, path)
+			err := step("path", path, func(s *Step) error {
+				m, err := snapshot(ctx, path)
+				if err != nil {
+					return err
+				}
+				s.SnapshotID, s.Size, s.FileCount, s.ChangedFiles = m.ID, m.Stats.TotalSize, m.Stats.FileCount, m.ChangedFiles
+				return nil
+			})
 			if err != nil {
 				errs = append(errs, path+": "+err.Error())
 				continue
 			}
-			ids = append(ids, m.ID)
-			run.Size += m.Stats.TotalSize
-			run.FileCount += m.Stats.FileCount
+			s := run.Steps[len(run.Steps)-1]
+			ids = append(ids, s.SnapshotID)
+			run.Size += s.Size
+			run.FileCount += s.FileCount
 		}
-		// like `finally`: cleanup such as unlocking a database runs even when the snapshot failed
+		// like `finally`: cleanup such as unlocking a database runs even when the snapshot failed,
+		// and on shutdown too (exec won't start under a cancelled ctx); its own timeout still applies
 		if p.AfterCommand != "" {
-			if err := command(ctx, p.AfterCommand); err != nil {
+			if err := step("after", p.AfterCommand, func(*Step) error { return command(context.WithoutCancel(ctx), p.AfterCommand) }); err != nil {
 				errs = append(errs, "after command: "+err.Error())
 			}
 		}
@@ -72,7 +102,9 @@ func runCommand(ctx context.Context, command string) error {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	// own process group, so a timeout stops the whole pipeline (pg_dump | gzip), not just sh
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = 30 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -84,3 +116,6 @@ func runCommand(ctx context.Context, command string) error {
 	}
 	return nil
 }
+
+// now is a timestamp in PocketBase's date format.
+func now() string { return time.Now().UTC().Format(types.DefaultDateLayout) }

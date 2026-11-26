@@ -279,5 +279,5 @@ export default defineConfig({
 	]),
 	devtools: { apply: 'serve', clientAuth: true },
 	// Same-origin PocketBase in dev, as when it serves the build.
-	server: { proxy: { '/api': 'http://127.0.0.1:8090' } }
+	server: { proxy: { '/api': 'http://127.0.0.1:8090', '/_/': 'http://127.0.0.1:8090' } }
 });

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -102,13 +103,16 @@ type Manifest struct {
 		TotalSize int64 `json:"totalSize"` // logical source size, not deduplicated storage
 		FileCount int64 `json:"fileCount"`
 	}
-	// kopia 0.23 omits stats from `snapshot create --json`; the root directory summary has the same totals.
+	// some kopia versions omit stats from `snapshot create --json`; the root directory summary has the totals.
 	RootEntry struct {
 		Summ struct {
 			Size  int64 `json:"size"`
 			Files int64 `json:"files"`
 		} `json:"summ"`
 	} `json:"rootEntry"`
+	// ChangedFiles counts files kopia had to read because they were new or modified (deletions aren't
+	// counted); nil if the stored manifest couldn't be read after the snapshot.
+	ChangedFiles *int64 `json:"-"`
 }
 
 // Snapshot snapshots path and returns its manifest.
@@ -124,28 +128,95 @@ func (r Repo) Snapshot(ctx context.Context, path string) (Manifest, error) {
 	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&manifest); err != nil {
 		return manifest, fmt.Errorf("parse snapshot output: %w", err)
 	}
-	if manifest.Stats.TotalSize == 0 && manifest.Stats.FileCount == 0 {
-		manifest.Stats.TotalSize, manifest.Stats.FileCount = manifest.RootEntry.Summ.Size, manifest.RootEntry.Summ.Files
+	// totals from the root directory summary: where kopia does include stats, their fileCount
+	// counts only the files it had to read, not all of them
+	if s := manifest.RootEntry.Summ; s.Size != 0 || s.Files != 0 {
+		manifest.Stats.TotalSize, manifest.Stats.FileCount = s.Size, s.Files
+	}
+	// the stored manifest has the change stats `create --json` leaves out; the snapshot already
+	// succeeded, so failing to read them only leaves ChangedFiles unknown
+	if stored, err := r.storedManifest(ctx, manifest.ID); err == nil {
+		manifest.ChangedFiles = &stored.Stats.NonCachedFiles
 	}
 	return manifest, nil
 }
 
+// storedManifest is the part of a snapshot's stored manifest (`kopia manifest show`) we read.
+type storedManifest struct {
+	RootEntry struct {
+		Obj string `json:"obj"`
+	} `json:"rootEntry"`
+	Stats struct {
+		NonCachedFiles int64 `json:"nonCachedFiles"`
+	} `json:"stats"`
+}
+
+func (r Repo) storedManifest(ctx context.Context, snapshotID string) (storedManifest, error) {
+	var m storedManifest
+	out, err := r.run(ctx, "", "manifest", "show", snapshotID)
+	if err != nil {
+		return m, err
+	}
+	// the JSON follows "// key: value" header lines
+	var body []byte
+	for _, line := range bytes.SplitAfter(out, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("//")) {
+			body = append(body, line...)
+		}
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return m, fmt.Errorf("snapshot %s: parse manifest: %w", snapshotID, err)
+	}
+	return m, nil
+}
+
 func (r Repo) run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	err := r.runTo(ctx, stdin, &out, args...)
+	return out.Bytes(), err
+}
+
+// runTo runs kopia with its output streamed to stdout.
+func (r Repo) runTo(ctx context.Context, stdin string, stdout io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "kopia", append([]string{"--config-file=" + r.ConfigFile}, args...)...)
 	cmd.Env = append(os.Environ(), "KOPIA_CHECK_FOR_UPDATES=false")
 	// on shutdown let kopia stop cleanly instead of SIGKILL mid-upload
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = time.Minute
 	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stdout = stdout
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > maxErrLen {
 			msg = "…" + msg[len(msg)-maxErrLen:]
 		}
-		return out, fmt.Errorf("kopia %s %s: %w: %s", args[0], args[1], err, msg)
+		return fmt.Errorf("kopia %s %s: %w: %s", args[0], args[1], err, msg)
 	}
-	return out, nil
+	return nil
+}
+
+// RootObject is the object id of a snapshot's root directory, which `show` needs (it won't take a snapshot id).
+func (r Repo) RootObject(ctx context.Context, snapshotID string) (string, error) {
+	m, err := r.storedManifest(ctx, snapshotID)
+	if err != nil {
+		return "", err
+	}
+	if m.RootEntry.Obj == "" {
+		return "", fmt.Errorf("snapshot %s: no root directory in its manifest", snapshotID)
+	}
+	return m.RootEntry.Obj, nil
+}
+
+// Show writes the contents of an object path (root object id, optionally /sub/path) to w:
+// a file's bytes, or a directory's listing as kopia's JSON.
+func (r Repo) Show(ctx context.Context, objectPath string, w io.Writer) error {
+	return r.runTo(ctx, "", w, "show", objectPath)
+}
+
+// RestoreZip writes a snapshot directory (snapshot id, optionally /sub/path) to target as a zip; target must not exist.
+func (r Repo) RestoreZip(ctx context.Context, source, target string) error {
+	_, err := r.run(ctx, "", "restore", source, target, "--mode=zip")
+	return err
 }

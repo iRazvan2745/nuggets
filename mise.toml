@@ -24,4 +24,8 @@ depends = ["build"]
 run = "./scripts/worker_e2e.sh ./bin $(mktemp -d)"
 
 [tasks.build]
-run = ["go build -o bin/nuggets ./cmd/nuggets", "go build -o bin/worker ./cmd/worker"]
+run = [
+  "cd cmd/web && vp install && vp build",
+  "go build -o bin/nuggets ./cmd/nuggets",
+  "go build -o bin/worker ./cmd/worker",
+]

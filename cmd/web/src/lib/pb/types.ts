@@ -47,13 +47,14 @@ export interface Plan extends RecordModel {
 export interface Run extends RecordModel {
 	plan: string;
 	instance: string; // which instance ran it
-	status: 'success' | 'failed';
+	status: 'pending' | 'running' | 'success' | 'failed'; // pending: asked for with snapshot now, not started
 	snapshotId: string;
 	size: number; // bytes, kopia's logical source size; 0 on failed and older runs
 	fileCount: number;
 	error: string;
 	startedAt: string;
-	finishedAt: string;
+	finishedAt: string; // '' while pending or running
+	steps: Step[] | null; // null on runs from before step tracking
 	created: string;
 	updated: string;
 	expand?: { plan?: Plan; instance?: Instance };
@@ -70,4 +71,26 @@ export interface Collections {
 export interface TypedPocketBase extends PocketBase {
 	collection<K extends keyof Collections>(idOrName: K): RecordService<Collections[K]>;
 	collection<M = RecordModel>(idOrName: string): RecordService<M>;
+}
+
+/** One timed stage of a run, as the worker reports it. */
+export interface Step {
+	kind: 'before' | 'path' | 'after';
+	name: string; // the command or the path
+	startedAt: string;
+	finishedAt: string;
+	error?: string;
+	snapshotId?: string;
+	size?: number;
+	fileCount?: number;
+	changedFiles?: number; // new or modified files; absent on older runs
+}
+
+/** A directory entry from kopia's listing (GET /api/nuggets/runs/{id}/files). */
+export interface FileEntry {
+	name: string;
+	type: string; // 'd' directory, 'f' file, 's' symlink, …
+	size?: number;
+	mtime: string;
+	summ?: { size: number; files: number; dirs: number };
 }

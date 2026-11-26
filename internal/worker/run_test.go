@@ -3,8 +3,11 @@ package worker
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"pkg.bar/nuggets/internal/kopia"
 )
@@ -49,7 +52,7 @@ func TestExecute(t *testing.T) {
 				return nil
 			}
 			var run Run
-			execute(context.Background(), tc.plan, tc.allow, &run, snap, command)
+			execute(context.Background(), tc.plan, tc.allow, &run, snap, command, nil)
 			if run.Status != tc.status || run.SnapshotID != tc.ids || run.Size != tc.size {
 				t.Errorf("got status=%q ids=%q size=%d, want %q %q %d", run.Status, run.SnapshotID, run.Size, tc.status, tc.ids, tc.size)
 			}
@@ -68,9 +71,38 @@ func TestExecuteCapsError(t *testing.T) {
 		return kopia.Manifest{}, errors.New(strings.Repeat("x", 15000))
 	}
 	var run Run
-	execute(context.Background(), Plan{Paths: []string{"/a", "/b"}}, false, &run, long, nil)
+	execute(context.Background(), Plan{Paths: []string{"/a", "/b"}}, false, &run, long, nil, nil)
 	if len(run.Error) > maxRunErrLen {
 		t.Errorf("error is %d bytes, over the hub's %d", len(run.Error), maxRunErrLen)
+	}
+}
+
+func TestExecuteRunsAfterCommandOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // shutdown arrived mid-run
+	snap := func(ctx context.Context, _ string) (kopia.Manifest, error) { return kopia.Manifest{}, ctx.Err() }
+	var after error = errors.New("not run")
+	command := func(ctx context.Context, _ string) error { after = ctx.Err(); return after }
+	var run Run
+	execute(ctx, Plan{Paths: []string{"/a"}, AfterCommand: "post"}, true, &run, snap, command, nil)
+	if after != nil {
+		t.Errorf("after command saw %v, want a live context", after)
+	}
+}
+
+func TestRunCommandTimeoutStopsPipeline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// sleep holds the output pipe; if only sh were signalled, this would wait out WaitDelay (30s)
+	if err := runCommand(ctx, "sleep 37.123 | cat"); err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v: pipeline children outlived the timeout", d)
+	}
+	if out, _ := exec.Command("pgrep", "-f", "sleep 37.123").Output(); len(out) > 0 {
+		t.Fatalf("pipeline child still running: pid %s", out)
 	}
 }
 
@@ -80,5 +112,75 @@ func TestRunCommand(t *testing.T) {
 	}
 	if err := runCommand(context.Background(), "echo oops >&2; exit 3"); err == nil || !strings.Contains(err.Error(), "oops") {
 		t.Errorf("failing command: got %v, want error with its output", err)
+	}
+}
+
+func TestExecuteSteps(t *testing.T) {
+	snap := func(_ context.Context, path string) (kopia.Manifest, error) {
+		var m kopia.Manifest
+		if path == "/bad" {
+			return m, errors.New("boom")
+		}
+		m.ID, m.Stats.TotalSize = "id"+path, 10
+		return m, nil
+	}
+	failing := func(fail string) func(context.Context, string) error {
+		return func(_ context.Context, c string) error {
+			if c == fail {
+				return errors.New("exit 1")
+			}
+			return nil
+		}
+	}
+	// summary: kind:name:snapshotId:error per step
+	steps := func(r Run) string {
+		var out []string
+		for _, s := range r.Steps {
+			if s.StartedAt == "" || s.FinishedAt < s.StartedAt {
+				t.Errorf("step %s has bad times %q..%q", s.Name, s.StartedAt, s.FinishedAt)
+			}
+			out = append(out, s.Kind+":"+s.Name+":"+s.SnapshotID+":"+s.Error)
+		}
+		return strings.Join(out, " ")
+	}
+
+	var run Run
+	execute(context.Background(), Plan{Paths: []string{"/a", "/bad"}, BeforeCommand: "pre", AfterCommand: "post"}, true, &run, snap, failing(""), nil)
+	if got, want := steps(run), "before:pre:: path:/a:id/a: path:/bad::boom after:post::"; got != want {
+		t.Errorf("steps\n got %s\nwant %s", got, want)
+	}
+	if run.Steps[1].Size != 10 {
+		t.Errorf("path step size %d, want 10", run.Steps[1].Size)
+	}
+
+	run = Run{}
+	execute(context.Background(), Plan{Paths: []string{"/a"}, BeforeCommand: "pre", AfterCommand: "post"}, true, &run, snap, failing("pre"), nil)
+	if got, want := steps(run), "before:pre::exit 1 after:post::"; got != want {
+		t.Errorf("before fails: steps\n got %s\nwant %s", got, want)
+	}
+
+	run = Run{}
+	execute(context.Background(), Plan{Paths: []string{"/a"}, BeforeCommand: "pre"}, false, &run, snap, nil, nil)
+	if len(run.Steps) != 0 {
+		t.Errorf("refused run has steps %v, want none", run.Steps)
+	}
+}
+
+func TestExecuteReportsProgress(t *testing.T) {
+	changed := int64(7)
+	snap := func(context.Context, string) (kopia.Manifest, error) {
+		return kopia.Manifest{ID: "x", ChangedFiles: &changed}, nil
+	}
+	var run Run
+	var seen []string
+	execute(context.Background(), Plan{Paths: []string{"/a"}}, false, &run, snap, nil, func() {
+		s := run.Steps[len(run.Steps)-1]
+		seen = append(seen, s.Name+" finished="+strconv.FormatBool(s.FinishedAt != ""))
+	})
+	if got, want := strings.Join(seen, ", "), "/a finished=false, /a finished=true"; got != want {
+		t.Errorf("progress saw %q, want %q: once as the step starts, once as it ends", got, want)
+	}
+	if c := run.Steps[0].ChangedFiles; c == nil || *c != 7 {
+		t.Errorf("step changed files %v, want 7", c)
 	}
 }

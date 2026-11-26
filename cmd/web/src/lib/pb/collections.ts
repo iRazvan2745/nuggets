@@ -1,4 +1,4 @@
-import type { TypedPocketBase } from './types';
+import type { FileEntry, Run, TypedPocketBase } from './types';
 
 export function listInstances(pb: TypedPocketBase) {
 	return pb.collection('instances').getFullList({ sort: 'name' });
@@ -39,6 +39,7 @@ export function listRuns(
 	return pb.collection('runs').getList(page, perPage, {
 		sort: '-startedAt',
 		expand: 'plan,instance',
+		skipTotal: true, // nothing shows the total, and counting every run gets slow as history grows
 		filter: [
 			plan && pb.filter('plan = {:plan}', { plan }),
 			instance && pb.filter('instance = {:instance}', { instance })
@@ -46,4 +47,52 @@ export function listRuns(
 			.filter(Boolean)
 			.join(' && ')
 	});
+}
+
+export function getRun(pb: TypedPocketBase, id: string) {
+	return pb.collection('runs').getOne(id, { expand: 'plan,instance,plan.repository' });
+}
+
+/** One directory of a run's snapshot, read live from the instance that made the run. */
+export function listFiles(pb: TypedPocketBase, run: string, snapshot: string, path: string) {
+	return pb.send<{ entries: FileEntry[] }>(`/api/nuggets/runs/${run}/files`, {
+		query: { snapshot, path }
+	});
+}
+
+/** Download URL for a file or folder (as zip) in a run's snapshot; links can't send auth headers, hence the file token. */
+export async function downloadUrl(
+	pb: TypedPocketBase,
+	run: string,
+	snapshot: string,
+	path: string,
+	type: 'file' | 'dir'
+) {
+	const token = await pb.files.getToken();
+	return pb.buildURL(
+		`/api/nuggets/runs/${run}/download?${new URLSearchParams({ snapshot, path, type, token }).toString()}`
+	);
+}
+
+/** Starts a plan now on each of its connected instances. */
+export function snapshotNow(pb: TypedPocketBase, plan: string) {
+	return pb.send<{ started: string[]; offline: string[]; busy: string[] }>(
+		`/api/nuggets/plans/${plan}/snapshot`,
+		{
+			method: 'POST'
+		}
+	);
+}
+
+/** The last successful run with a size of the same plan on the same instance, before this one. */
+export async function previousRun(pb: TypedPocketBase, run: Run) {
+	const list = await pb.collection('runs').getList(1, 1, {
+		sort: '-startedAt',
+		skipTotal: true,
+		filter: pb.filter(
+			"plan = {:plan} && instance = {:instance} && status = 'success' && size > 0 && startedAt < {:at}",
+			{ plan: run.plan, instance: run.instance, at: run.startedAt }
+		)
+	});
+	return list.items[0] ?? null;
 }

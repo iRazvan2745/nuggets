@@ -43,6 +43,8 @@ check "bad cron rejected" "$(post plans "{\"name\":\"x\",\"instances\":[\"$IA\"]
 xplan() { post plans "{\"name\":\"x\",\"instances\":[\"$IA\"],\"repository\":\"$R1\",\"schedule\":\"0 3 * * *\",$1}" | jq -r ".data.$2.code"; }
 check "no paths rejected" "$(xplan '"paths":[]' paths)" validation_invalid_paths
 check "blank path rejected" "$(xplan '"paths":["/a",""]' paths)" validation_invalid_paths
+check "relative path rejected" "$(xplan '"paths":["home/me"]' paths)" validation_invalid_paths
+check "flag-like path rejected" "$(xplan '"paths":["--all"]' paths)" validation_invalid_paths
 check "missing paths rejected" "$(xplan '"keepLatest":0' paths)" validation_invalid_paths
 check "blank ignore rejected" "$(xplan '"paths":["/a"],"ignore":[""]' ignore)" validation_invalid_ignore
 check "bad compression rejected" "$(xplan '"paths":["/a"],"compression":"bogus"' compression)" validation_invalid_value

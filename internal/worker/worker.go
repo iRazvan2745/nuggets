@@ -1,8 +1,11 @@
-// Package worker polls the hub for this instance's plans and runs them with kopia.
+// Package worker keeps an event stream open to the hub, which pushes this instance's plans and jobs,
+// and runs the plans with kopia on schedule.
 package worker
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,12 +14,15 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/tools/cron"
-	"github.com/pocketbase/pocketbase/tools/types"
 
 	"pkg.bar/nuggets/internal/kopia"
 )
 
-const pollInterval = 30 * time.Second
+// tickInterval is how often schedules are checked and failed kopia setup is retried.
+const tickInterval = 30 * time.Second
+
+// jobTimeout bounds one browse or download job, including sending its result.
+const jobTimeout = 30 * time.Minute
 
 // Worker runs one instance's plans: it keeps kopia in sync with the hub and snapshots on schedule.
 type Worker struct {
@@ -25,12 +31,13 @@ type Worker struct {
 	// AllowCommands lets plans run shell commands on this machine; off unless the operator opts in.
 	AllowCommands bool
 
-	plans   []Plan            // last plans fetched; kept while the hub is unreachable
+	plans   []Plan            // last plans pushed; kept while the hub is unreachable
 	applied map[string]string // "repo:<id>" / "plan:<id>" -> version last applied to kopia
 
 	mu      sync.Mutex
 	running map[string]bool // plan ids with a snapshot in flight
 	wg      sync.WaitGroup
+	roots   sync.Map // snapshot id -> root object id; snapshots never change
 }
 
 // New creates a worker keeping kopia configs (and their password files) in stateDir.
@@ -41,44 +48,198 @@ func New(hub *Client, stateDir string) (*Worker, error) {
 	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, running: map[string]bool{}}, nil
 }
 
-// Run polls and schedules until ctx is cancelled, then waits for running snapshots to finish.
+type hubEvent struct {
+	name string
+	data []byte
+}
+
+// Run handles the hub's events and schedules until ctx is cancelled, then waits for running work to finish.
+// plans, applied and snapshot starts only change on this goroutine.
 func (w *Worker) Run(ctx context.Context) {
-	ticker := time.NewTicker(pollInterval)
+	events := make(chan hubEvent)
+	go w.listen(ctx, events)
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	last := time.Now()
 	for {
-		if err := w.poll(ctx); err != nil {
-			log.Println("poll:", err)
-		}
-		now := time.Now()
-		w.startDue(ctx, last, now)
-		last = now
-
 		select {
 		case <-ctx.Done():
 			log.Println("shutting down, waiting for running snapshots")
 			w.wg.Wait()
 			return
+		case ev := <-events:
+			w.handle(ctx, ev)
 		case <-ticker.C:
+			w.reconcile(ctx) // retries what failed; a no-op otherwise
+			t := time.Now()
+			w.startDue(ctx, last, t)
+			last = t
 		}
 	}
 }
 
-func (w *Worker) poll(ctx context.Context) error {
-	plans, err := w.hub.Plans(ctx)
-	if err != nil {
-		return err
+// listen keeps the hub's event stream open, reconnecting with backoff, and passes its events on.
+func (w *Worker) listen(ctx context.Context, events chan<- hubEvent) {
+	backoff := time.Second
+	fresh := true // until the hub has heard from this process once
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := w.hub.Events(ctx, fresh, func(name string, data []byte) {
+			fresh = false
+			select {
+			case events <- hubEvent{name, data}:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(start) > time.Minute {
+			backoff = time.Second // the stream was up; this is a fresh outage
+		}
+		log.Printf("hub event stream: %v; reconnecting in %v", err, backoff)
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+		}
+		backoff = min(backoff*2, time.Minute)
 	}
-	w.plans = plans
-	w.reconcile(ctx)
-	return nil
+}
+
+// handle applies one hub event.
+func (w *Worker) handle(ctx context.Context, ev hubEvent) {
+	switch ev.name {
+	case "plans":
+		var plans []Plan
+		if err := json.Unmarshal(ev.data, &plans); err != nil {
+			log.Println("plans from hub:", err)
+			return
+		}
+		w.plans = plans
+		w.reconcile(ctx)
+	case "snapshot": // "snapshot now" from the dashboard
+		var msg struct{ Plan, Run string }
+		json.Unmarshal(ev.data, &msg)
+		for _, p := range w.plans {
+			if p.ID == msg.Plan {
+				w.snapshot(ctx, p, msg.Run)
+				return
+			}
+		}
+		log.Printf("snapshot now: plan %s isn't assigned here", msg.Plan)
+		if msg.Run != "" { // or the hub's pending run would wait forever
+			w.wg.Add(1)
+			go func() {
+				defer w.wg.Done()
+				w.finish(ctx, Plan{Name: msg.Plan}, msg.Run, Run{Plan: msg.Plan, Status: "failed", Error: "the plan isn't assigned to this instance any more", StartedAt: now(), FinishedAt: now()})
+			}()
+		}
+	case "job":
+		var j Job
+		if err := json.Unmarshal(ev.data, &j); err != nil {
+			log.Println("job from hub:", err)
+			return
+		}
+		w.wg.Add(1)
+		go func() {
+			defer w.wg.Done()
+			w.job(ctx, j)
+		}()
+	}
+}
+
+// Job is a request from the hub to read one of a snapshot's directories or files.
+type Job struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "list" (a directory, as kopia's JSON), "file", or "zip" (a directory)
+	Repository string `json:"repository"`
+	Snapshot   string `json:"snapshot"`
+	Path       string `json:"path"` // inside the snapshot, no leading slash; "" is its root
+}
+
+// job runs a job into a temp file and sends it to the hub; on failure the hub gets the error instead.
+func (w *Worker) job(ctx context.Context, j Job) {
+	ctx, cancel := context.WithTimeout(ctx, jobTimeout)
+	defer cancel()
+	// shortcut: the whole result lands on disk first, so its length is known and a broken upload
+	// can't pass as a complete download; stream it if worker disk space becomes the limit
+	dir, err := os.MkdirTemp(w.stateDir, "job-")
+	if err != nil {
+		w.replyError(ctx, j, err)
+		return
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "out.zip")
+	contentType, err := w.runJob(ctx, j, out)
+	if err != nil {
+		w.replyError(ctx, j, err)
+		return
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		w.replyError(ctx, j, err)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		w.replyError(ctx, j, err)
+		return
+	}
+	if err := w.hub.Reply(ctx, j.ID, f, st.Size(), contentType); err != nil {
+		log.Printf("job %s %s: reply: %v", j.Kind, j.Path, err)
+	}
+}
+
+func (w *Worker) replyError(ctx context.Context, j Job, err error) {
+	log.Printf("job %s %s: %v", j.Kind, j.Path, err)
+	if err := w.hub.ReplyError(ctx, j.ID, err); err != nil {
+		log.Printf("job %s %s: reply: %v", j.Kind, j.Path, err)
+	}
+}
+
+// runJob writes the job's result to out and returns its content type.
+func (w *Worker) runJob(ctx context.Context, j Job, out string) (string, error) {
+	repo := w.repo(j.Repository)
+	inside := func(base string) string {
+		if j.Path == "" {
+			return base
+		}
+		return base + "/" + j.Path
+	}
+	if j.Kind == "zip" {
+		return "application/zip", repo.RestoreZip(ctx, inside(j.Snapshot), out)
+	}
+	if j.Kind != "list" && j.Kind != "file" {
+		return "", errors.New("unknown job kind " + j.Kind)
+	}
+	root, ok := w.roots.Load(j.Snapshot)
+	if !ok {
+		r, err := repo.RootObject(ctx, j.Snapshot)
+		if err != nil {
+			return "", err
+		}
+		root, _ = w.roots.LoadOrStore(j.Snapshot, r)
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := repo.Show(ctx, inside(root.(string)), f); err != nil {
+		return "", err
+	}
+	if j.Kind == "list" {
+		return "application/json", nil
+	}
+	return "application/octet-stream", f.Close()
 }
 
 func (w *Worker) repo(id string) kopia.Repo {
 	return kopia.Repo{ConfigFile: filepath.Join(w.stateDir, id+".config")}
 }
 
-// reconcile connects changed repos and sets policies of changed plans; failures retry on the next poll.
+// reconcile connects changed repos and sets policies of changed plans; failures retry on the next tick.
 func (w *Worker) reconcile(ctx context.Context) {
 	for _, p := range w.plans {
 		r := p.Expand.Repository
@@ -91,8 +252,7 @@ func (w *Worker) reconcile(ctx context.Context) {
 			log.Printf("repo %s: connected", r.Name)
 		}
 
-		// policies live in the repo, so a repo change needs them set again too
-		version := p.Updated + "|" + r.Updated
+		version := policyVersion(p)
 		if w.applied["plan:"+p.ID] == version {
 			continue
 		}
@@ -119,6 +279,12 @@ func (w *Worker) reconcile(ctx context.Context) {
 	}
 }
 
+// policyVersion identifies a plan's policy as applied; policies live in the repo,
+// so a repo change needs them set again too.
+func policyVersion(p Plan) string {
+	return p.Updated + "|" + p.Expand.Repository.Updated
+}
+
 func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
 	for _, p := range w.plans {
 		s, err := cron.NewSchedule(p.Schedule)
@@ -127,21 +293,33 @@ func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
 			continue
 		}
 		if dueBetween(s, from, to) {
-			w.snapshot(ctx, p)
+			w.snapshot(ctx, p, "")
 		}
 	}
 }
 
-// snapshot runs the plan in the background unless it's already running, then reports the run to the hub.
-func (w *Worker) snapshot(ctx context.Context, p Plan) {
+// snapshot runs the plan in the background unless it's already running. The hub sees the run as it
+// goes: created at the start (or, for snapshot now, the hub's pending run runID taken over), updated
+// as each step starts and ends, then finished. If the hub can't be reached at the start, the run is
+// reported once, at the end.
+func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.running[p.ID] {
 		log.Printf("plan %s: still running, skipping", p.Name)
+		if runID != "" { // or the hub's pending run would wait forever
+			w.wg.Add(1)
+			go func() {
+				defer w.wg.Done()
+				w.finish(ctx, p, runID, Run{Plan: p.ID, Status: "failed", Error: "the plan was already running on this instance", StartedAt: now(), FinishedAt: now()})
+			}()
+		}
 		return
 	}
 	w.running[p.ID] = true
 	w.wg.Add(1)
+	// read here, not in the goroutine: reconcile writes `applied` on this goroutine
+	policySet := w.applied["plan:"+p.ID] == policyVersion(p)
 
 	go func() {
 		defer w.wg.Done()
@@ -152,17 +330,69 @@ func (w *Worker) snapshot(ctx context.Context, p Plan) {
 		}()
 
 		log.Printf("plan %s: snapshot %s", p.Name, strings.Join(p.Paths, " "))
-		run := Run{Plan: p.ID, StartedAt: time.Now().UTC().Format(types.DefaultDateLayout)}
-		execute(ctx, p, w.AllowCommands, &run, w.repo(p.Expand.Repository.ID).Snapshot, runCommand)
-		run.FinishedAt = time.Now().UTC().Format(types.DefaultDateLayout)
-		log.Printf("plan %s: %s %s%s", p.Name, run.Status, run.SnapshotID, run.Error)
-
-		// fresh context: the run must still be reported if we're shutting down
-		postCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		// shortcut: a run that can't be posted (hub down) is only logged; add a local queue if that matters
-		if err := w.hub.ReportRun(postCtx, run); err != nil {
-			log.Printf("plan %s: report run: %v", p.Name, err)
+		run := Run{Plan: p.ID, Status: "running", StartedAt: now()}
+		id := runID
+		var err error
+		// background context: these must reach the hub even during shutdown; do() bounds each call
+		if id == "" {
+			id, err = w.hub.ReportRun(context.Background(), run)
+		} else {
+			err = w.hub.UpdateRun(context.Background(), id, run)
 		}
+		if err != nil {
+			log.Printf("plan %s: report start: %v", p.Name, err)
+		}
+		progress := func() {
+			if id == "" {
+				return
+			}
+			if err := w.hub.UpdateRun(context.Background(), id, run); err != nil {
+				log.Printf("plan %s: report progress: %v", p.Name, err)
+			}
+		}
+
+		if policySet {
+			execute(ctx, p, w.AllowCommands, &run, w.repo(p.Expand.Repository.ID).Snapshot, runCommand, progress)
+		} else {
+			// a half-applied policy may have lost its ignore rules, so snapshotting could back up excluded files
+			run.Status, run.Error = "failed", "repository not connected or kopia policy not set yet; see the worker log"
+		}
+		run.FinishedAt = now()
+		log.Printf("plan %s: %s %s%s", p.Name, run.Status, run.SnapshotID, run.Error)
+		w.finish(ctx, p, id, run)
 	}()
+}
+
+// finishRetries × finishRetryDelay is how long a finished run keeps trying to reach a hub that's
+// down, e.g. restarting; without it the run would show as running until this worker restarts.
+var finishRetries, finishRetryDelay = 24, 5 * time.Second
+
+// finish reports a finished run: as an update of the hub's record when there is one, else as a new run.
+func (w *Worker) finish(ctx context.Context, p Plan, id string, run Run) {
+	for attempt := 0; ; attempt++ {
+		// fresh context: the run must still be reported if we're shutting down
+		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var err error
+		if id != "" {
+			err = w.hub.UpdateRun(c, id, run)
+		} else {
+			_, err = w.hub.ReportRun(c, run)
+		}
+		cancel()
+		if err == nil {
+			return
+		}
+		// a hub that answered won't change its mind; retries also stop at shutdown, to stop quickly
+		var refused *HubError
+		if errors.As(err, &refused) && refused.Status < 500 || attempt >= finishRetries || ctx.Err() != nil {
+			// shortcut: given up on, a created run stays "running" until this worker restarts; add a
+			// local queue if hub outages outlast the retries
+			log.Printf("plan %s: report run: %v", p.Name, err)
+			return
+		}
+		select {
+		case <-time.After(finishRetryDelay):
+		case <-ctx.Done():
+		}
+	}
 }

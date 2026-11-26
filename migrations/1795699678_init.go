@@ -38,7 +38,7 @@ func init() {
 			&core.RelationField{Name: "instance", CollectionId: instances.Id, MaxSelect: 1, Required: true, CascadeDelete: true},
 			&core.RelationField{Name: "repository", CollectionId: repositories.Id, MaxSelect: 1, Required: true},
 			&core.TextField{Name: "path", Required: true},
-			&core.TextField{Name: "schedule", Required: true}, // cron, validated in main.go
+			&core.TextField{Name: "schedule", Required: true}, // cron, validated in hub.validatePlan
 			&core.NumberField{Name: "keepLatest", OnlyInt: true, Min: types.Pointer(0.0)},
 			&core.NumberField{Name: "keepHourly", OnlyInt: true, Min: types.Pointer(0.0)},
 			&core.NumberField{Name: "keepDaily", OnlyInt: true, Min: types.Pointer(0.0)},
