@@ -1,0 +1,57 @@
+name: Build worker image
+
+on:
+  # No paths filter: the image is the whole app.
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Extra tag to push, e.g. 0.1.0 (sha-* and latest are always pushed)"
+        required: false
+        default: ""
+
+env:
+  # pkg.bar/<name> is the same package as git.irazz.lol/irazz/<name>
+  REGISTRY: pkg.bar
+  DOCKER_CONFIG: /tmp/docker-config
+
+jobs:
+  build:
+    runs-on: fc-2vcpu-4gb
+    container:
+      image: catthehacker/ubuntu:act-22.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version counts this month's commits
+
+      - name: Log in to registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          install -m 0700 -d "$DOCKER_CONFIG"
+          echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Build and push
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # 2026.11-N: the commit's month (UTC), and N its count among that month's commits, so
+          # rebuilding a commit gives the same version and later commits higher ones
+          export TZ=UTC
+          month_start=$(git log -1 --format=%cd --date=format-local:%Y-%m-01T00:00:00Z)
+          version="$(git log -1 --format=%cd --date=format-local:%Y.%m)-$(git rev-list --count --since="$month_start" HEAD)"
+          echo "version $version"
+          image=$REGISTRY/nuggets-worker
+          tags=("$image:$version" "$image:sha-${GITHUB_SHA::7}" "$image:latest")
+          [ -z "${EXTRA_TAG:-}" ] || tags+=("$image:$EXTRA_TAG")
+          docker build --target worker --build-arg "VERSION=$version" "${tags[@]/#/--tag=}" .
+          for t in "${tags[@]}"; do docker push "$t"; done
+          printf 'pushed %s\n' "${tags[@]}"

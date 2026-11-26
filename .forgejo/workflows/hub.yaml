@@ -1,7 +1,7 @@
-name: Build images
+name: Build hub image
 
 on:
-  # No paths filter: both images are the whole app.
+  # No paths filter: the image is the whole app.
   push:
     branches:
       - master
@@ -19,7 +19,7 @@ env:
 
 jobs:
   build:
-    runs-on: fc-4vcpu-8gb
+    runs-on: fc-2vcpu-4gb
     container:
       image: catthehacker/ubuntu:act-22.04
     timeout-minutes: 60
@@ -49,12 +49,9 @@ jobs:
           month_start=$(git log -1 --format=%cd --date=format-local:%Y-%m-01T00:00:00Z)
           version="$(git log -1 --format=%cd --date=format-local:%Y.%m)-$(git rev-list --count --since="$month_start" HEAD)"
           echo "version $version"
-          # one job so the worker build reuses the hub build's go stage
-          for pair in hub:nuggets worker:nuggets-worker; do
-            target=${pair%%:*} image=$REGISTRY/${pair#*:}
-            tags=("$image:$version" "$image:sha-${GITHUB_SHA::7}" "$image:latest")
-            [ -z "${EXTRA_TAG:-}" ] || tags+=("$image:$EXTRA_TAG")
-            docker build --target "$target" --build-arg "VERSION=$version" "${tags[@]/#/--tag=}" .
-            for t in "${tags[@]}"; do docker push "$t"; done
-            printf 'pushed %s\n' "${tags[@]}"
-          done
+          image=$REGISTRY/nuggets
+          tags=("$image:$version" "$image:sha-${GITHUB_SHA::7}" "$image:latest")
+          [ -z "${EXTRA_TAG:-}" ] || tags+=("$image:$EXTRA_TAG")
+          docker build --target hub --build-arg "VERSION=$version" "${tags[@]/#/--tag=}" .
+          for t in "${tags[@]}"; do docker push "$t"; done
+          printf 'pushed %s\n' "${tags[@]}"
