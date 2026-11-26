@@ -19,7 +19,7 @@ env:
 
 jobs:
   build:
-    runs-on: fc-2vcpu-4gb
+    runs-on: fc-8vcpu-8gb
     container:
       image: catthehacker/ubuntu:act-22.04
     timeout-minutes: 60
