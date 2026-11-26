@@ -96,8 +96,8 @@
 
     {#if mode === 's3'}
         <p class="text-xs text-muted-foreground">
-            AWS S3, Cloudflare R2, Backblaze B2, MinIO, Garage… An empty bucket (or prefix) gets a new
-            kopia repository; one that already holds a kopia repository is connected to.
+            AWS S3, Cloudflare R2, Backblaze B2, MinIO, Garage… After saving, the page checks the bucket
+            and offers to initialize a kopia repository there if it has none.
         </p>
         <label class="field">
             <span>Endpoint</span>

@@ -86,15 +86,20 @@ func (r *relay) drop(instance string) {
 	}
 }
 
-// pushPlans sends every connected worker its current plans, after any plan or repository change.
-func (r *relay) pushPlans(app core.App) {
+// connectedIDs lists the instances with a live stream.
+func (r *relay) connectedIDs() []string {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	ids := make([]string, 0, len(r.conns))
 	for id := range r.conns {
 		ids = append(ids, id)
 	}
-	r.mu.Unlock()
-	for _, id := range ids {
+	return ids
+}
+
+// pushPlans sends every connected worker its current plans, after any plan or repository change.
+func (r *relay) pushPlans(app core.App) {
+	for _, id := range r.connectedIDs() {
 		plans, err := instancePlans(app, id)
 		if err != nil {
 			app.Logger().Error("push plans", "instance", id, "error", err)

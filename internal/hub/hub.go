@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/apis"
@@ -49,6 +50,8 @@ func Register(app core.App) {
 		n := se.Router.Group("/api/nuggets")
 		n.POST("/plans/{id}/snapshot", r.snapshotNow).Bind(apis.RequireSuperuserAuth())
 		n.GET("/runs/{id}/files", r.files).Bind(apis.RequireSuperuserAuth())
+		n.GET("/repositories/{id}/status", r.repositoryJob("check", time.Minute)).Bind(apis.RequireSuperuserAuth())
+		n.POST("/repositories/{id}/init", r.repositoryJob("init", 2*time.Minute)).Bind(apis.RequireSuperuserAuth())
 		n.GET("/runs/{id}/download", r.download) // checks its own auth, see download
 		return se.Next()
 	})

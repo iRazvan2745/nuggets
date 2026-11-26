@@ -2,6 +2,7 @@
     import { createQuery } from "@tanstack/svelte-query";
     import { page } from "$app/state";
     import RepositoryForm from "#lib/components/repository-form.svelte";
+    import RepositoryStatus from "#lib/components/repository-status.svelte";
     import { getRepository } from "#lib/pb/collections.ts";
     import { pb } from "#lib/pb/superuser.ts";
 
@@ -21,6 +22,7 @@
     {:else}
         <h1 class="text-xl font-semibold">{repository.data.name}</h1>
         {#key repository.data.id}
+            <RepositoryStatus repository={repository.data} />
             <RepositoryForm repository={repository.data} />
         {/key}
     {/if}

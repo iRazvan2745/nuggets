@@ -96,3 +96,15 @@ export async function previousRun(pb: TypedPocketBase, run: Run) {
 	});
 	return list.items[0] ?? null;
 }
+
+/** Whether a repository's storage holds a kopia repository, checked live by a connected worker. */
+export function repositoryStatus(pb: TypedPocketBase, id: string) {
+	return pb.send<{ initialized: boolean }>(`/api/nuggets/repositories/${id}/status`, {});
+}
+
+/** Creates the kopia repository in a repository's empty storage, through a connected worker. */
+export function initRepository(pb: TypedPocketBase, id: string) {
+	return pb.send<{ initialized: boolean }>(`/api/nuggets/repositories/${id}/init`, {
+		method: 'POST'
+	});
+}

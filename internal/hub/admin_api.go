@@ -151,3 +151,41 @@ func (r *relay) download(e *core.RequestEvent) error {
 		"Content-Disposition": mime.FormatMediaType("attachment", map[string]string{"filename": name}),
 	})
 }
+
+// repositoryJob has a worker check ("check") or create ("init") a repository and pipes back
+// {"initialized": bool}. Only workers whose plans use the repository get its credentials; a repository
+// no plan uses yet goes to any connected worker, since someone has to check it before plans exist.
+func (r *relay) repositoryJob(kind string, timeout time.Duration) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		repo, err := e.App.FindRecordById("repositories", e.Request.PathValue("id"))
+		if err != nil {
+			return e.NotFoundError("repository not found", nil)
+		}
+		plans, err := e.App.FindRecordsByFilter("plans", "repository = {:r}", "", 0, 0, dbx.Params{"r": repo.Id})
+		if err != nil {
+			return err
+		}
+		var candidates []string
+		for _, p := range plans {
+			candidates = append(candidates, p.GetStringSlice("instances")...)
+		}
+		if len(candidates) == 0 {
+			candidates = r.connectedIDs()
+		}
+		for _, inst := range candidates {
+			if !r.connected(inst) {
+				continue
+			}
+			reply, finish, err := r.ask(e, inst, map[string]any{"kind": kind, "repository": repo.Id, "token": repo.GetString("connectToken")}, timeout)
+			if errors.Is(err, errOffline) {
+				continue // dropped off just now
+			}
+			if err != nil {
+				return askErr(e, err)
+			}
+			defer finish()
+			return pipe(e, reply, nil)
+		}
+		return e.Error(http.StatusServiceUnavailable, "no instance is online to reach the storage", nil)
+	}
+}

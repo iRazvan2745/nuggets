@@ -33,6 +33,7 @@ type Worker struct {
 
 	plans   []Plan            // last plans pushed; kept while the hub is unreachable
 	applied map[string]string // "repo:<id>" / "plan:<id>" -> version last applied to kopia
+	repoErr map[string]error  // repo id -> why its last connect failed, for runs to show
 
 	mu      sync.Mutex
 	running map[string]bool // plan ids with a snapshot in flight
@@ -45,7 +46,7 @@ func New(hub *Client, stateDir string) (*Worker, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, running: map[string]bool{}}, nil
+	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, repoErr: map[string]error{}, running: map[string]bool{}}, nil
 }
 
 type hubEvent struct {
@@ -148,10 +149,12 @@ func (w *Worker) handle(ctx context.Context, ev hubEvent) {
 	}
 }
 
-// Job is a request from the hub to read one of a snapshot's directories or files.
+// Job is a request from the hub: read one of a snapshot's directories or files, or check or initialize a repository.
 type Job struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"` // "list" (a directory, as kopia's JSON), "file", or "zip" (a directory)
+	ID string `json:"id"`
+	// "list" (a directory, as kopia's JSON), "file", "zip" (a directory), or "check" / "init" a repository
+	Kind       string `json:"kind"`
+	Token      string `json:"token"` // check and init: the repository's connect token
 	Repository string `json:"repository"`
 	Snapshot   string `json:"snapshot"`
 	Path       string `json:"path"` // inside the snapshot, no leading slash; "" is its root
@@ -200,6 +203,21 @@ func (w *Worker) replyError(ctx context.Context, j Job, err error) {
 
 // runJob writes the job's result to out and returns its content type.
 func (w *Worker) runJob(ctx context.Context, j Job, out string) (string, error) {
+	if j.Kind == "check" || j.Kind == "init" {
+		// a throwaway config next to out, so the plans' connection to this repository is left alone
+		scratch := kopia.Repo{ConfigFile: filepath.Join(filepath.Dir(out), "check.config")}
+		if j.Kind == "init" {
+			if err := scratch.Create(ctx, j.Token); err != nil {
+				return "", err
+			}
+		}
+		ok, err := scratch.Check(ctx, j.Token)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]bool{"initialized": ok})
+		return "application/json", os.WriteFile(out, b, 0o600)
+	}
 	repo := w.repo(j.Repository)
 	inside := func(base string) string {
 		if j.Path == "" {
@@ -246,9 +264,11 @@ func (w *Worker) reconcile(ctx context.Context) {
 		if w.applied["repo:"+r.ID] != r.Updated {
 			if err := w.repo(r.ID).Connect(ctx, r.ConnectToken); err != nil {
 				log.Printf("repo %s: %v", r.Name, err)
+				w.repoErr[r.ID] = err
 				continue
 			}
 			w.applied["repo:"+r.ID] = r.Updated
+			delete(w.repoErr, r.ID)
 			log.Printf("repo %s: connected", r.Name)
 		}
 
@@ -320,6 +340,13 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 	w.wg.Add(1)
 	// read here, not in the goroutine: reconcile writes `applied` on this goroutine
 	policySet := w.applied["plan:"+p.ID] == policyVersion(p)
+	notReady := "kopia policy not set yet; see the worker log"
+	if err := w.repoErr[p.Expand.Repository.ID]; err != nil {
+		notReady = "can't connect to the repository: " + err.Error()
+		if kopia.NotInitialized(err) {
+			notReady = "the repository isn't initialized yet; initialize it on its page in nuggets"
+		}
+	}
 
 	go func() {
 		defer w.wg.Done()
@@ -355,7 +382,7 @@ func (w *Worker) snapshot(ctx context.Context, p Plan, runID string) {
 			execute(ctx, p, w.AllowCommands, &run, w.repo(p.Expand.Repository.ID).Snapshot, runCommand, progress)
 		} else {
 			// a half-applied policy may have lost its ignore rules, so snapshotting could back up excluded files
-			run.Status, run.Error = "failed", "repository not connected or kopia policy not set yet; see the worker log"
+			run.Status, run.Error = "failed", notReady
 		}
 		run.FinishedAt = now()
 		log.Printf("plan %s: %s %s%s", p.Name, run.Status, run.SnapshotID, run.Error)

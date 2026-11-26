@@ -30,27 +30,35 @@ type Retention struct {
 	Latest, Hourly, Daily, Weekly, Monthly, Annual int
 }
 
-// Connect connects using a token from `kopia repository status -t -s` (or one the hub's form built),
-// creating the repository first if its storage holds none yet. Safe to repeat.
+// Connect connects using a token from `kopia repository status -t -s` (or one the hub's form built). Safe to repeat.
 func (r Repo) Connect(ctx context.Context, token string) error {
 	// token via stdin: it holds the repo password and argv is visible in ps
 	_, err := r.run(ctx, token, "repository", "connect", "from-config", "--token-stdin")
-	if err == nil || !strings.Contains(err.Error(), "repository not initialized") {
-		return err
+	return err
+}
+
+// NotInitialized reports whether err is kopia finding no repository in the storage.
+func NotInitialized(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "repository not initialized")
+}
+
+// Check connects to see whether the token's storage holds a repository, then disconnects; r should be
+// a throwaway config. An error means it couldn't tell: unreachable, bad credentials, wrong password…
+func (r Repo) Check(ctx context.Context, token string) (initialized bool, err error) {
+	if err := r.Connect(ctx, token); err != nil {
+		if NotInitialized(err) {
+			return false, nil
+		}
+		return false, err
 	}
-	// create refuses storage that already holds anything, so it can't overwrite a repository
-	if _, err := r.run(ctx, token, "repository", "create", "from-config", "--token-stdin"); err != nil {
-		return err
-	}
-	// Workers given a new plan get it at the same moment, so two can both see the bucket empty and
-	// create; the last write wins. Reconnecting after the others have written picks up the winner.
-	// shortcut: assumes concurrent creates land within this delay; have the hub pick one creator if not
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(15 * time.Second):
-	}
-	_, err = r.run(ctx, token, "repository", "connect", "from-config", "--token-stdin")
+	_, err = r.run(ctx, "", "repository", "disconnect") // also drops the cache connect made
+	return true, err
+}
+
+// Create creates a repository in the token's storage, encrypted with the token's password, without
+// connecting r. kopia refuses storage that already holds anything, so it can't overwrite a repository.
+func (r Repo) Create(ctx context.Context, token string) error {
+	_, err := r.run(ctx, token, "repository", "create", "from-config", "--token-stdin", "--create-only")
 	return err
 }
 
