@@ -1,0 +1,73 @@
+import type PocketBase from 'pocketbase';
+import type { RecordModel, RecordService } from 'pocketbase';
+
+// Mirrors migrations/*.go; update both together.
+
+export interface Instance extends RecordModel {
+	name: string;
+	token: string;
+	lastHealthCheckAt: string; // '' until the worker first polls
+	created: string;
+	updated: string;
+}
+
+export interface Repository extends RecordModel {
+	name: string;
+	connectToken: string;
+	created: string;
+	updated: string;
+}
+
+export interface Plan extends RecordModel {
+	name: string;
+	instances: string[]; // every instance that runs this plan
+	repository: string;
+	paths: string[];
+	schedule: string;
+	// kopia policy, set on every path; "" / false / [] inherit kopia's defaults
+	ignore: string[];
+	compression: string;
+	ignoreFileErrors: boolean;
+	ignoreDirErrors: boolean;
+	oneFileSystem: boolean;
+	// shell commands run around each run, only on workers with ALLOW_COMMANDS=true
+	beforeCommand: string;
+	afterCommand: string;
+	keepLatest: number;
+	keepHourly: number;
+	keepDaily: number;
+	keepWeekly: number;
+	keepMonthly: number;
+	keepAnnual: number;
+	created: string;
+	updated: string;
+	expand?: { instances?: Instance[]; repository?: Repository };
+}
+
+export interface Run extends RecordModel {
+	plan: string;
+	instance: string; // which instance ran it
+	status: 'success' | 'failed';
+	snapshotId: string;
+	size: number; // bytes, kopia's logical source size; 0 on failed and older runs
+	fileCount: number;
+	error: string;
+	startedAt: string;
+	finishedAt: string;
+	created: string;
+	updated: string;
+	expand?: { plan?: Plan; instance?: Instance };
+}
+
+export interface Collections {
+	instances: Instance;
+	repositories: Repository;
+	plans: Plan;
+	runs: Run;
+}
+
+/** PocketBase client whose `collection('plans')` etc. return typed records. */
+export interface TypedPocketBase extends PocketBase {
+	collection<K extends keyof Collections>(idOrName: K): RecordService<Collections[K]>;
+	collection<M = RecordModel>(idOrName: string): RecordService<M>;
+}

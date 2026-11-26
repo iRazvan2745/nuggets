@@ -1,0 +1,27 @@
+[tools]
+go = "1.27"
+kopia = "0.23"
+
+[env]
+GOTOOLCHAIN = "local"
+
+[tasks.dev]
+run = "go run ./cmd/nuggets serve"
+
+[tasks."dev:worker"]
+description = "Run a worker against the local hub (needs TOKEN)"
+env = { HUB_URL = "http://127.0.0.1:8090" }
+run = "go run ./cmd/worker"
+
+[tasks."test:rules"]
+description = "Smoke-test collection access rules against a throwaway hub"
+depends = ["build"]
+run = "./scripts/rules_test.sh ./bin/nuggets $(mktemp -d)"
+
+[tasks."test:e2e"]
+description = "Hub + worker + real kopia repo end to end (~2 min)"
+depends = ["build"]
+run = "./scripts/worker_e2e.sh ./bin $(mktemp -d)"
+
+[tasks.build]
+run = ["go build -o bin/nuggets ./cmd/nuggets", "go build -o bin/worker ./cmd/worker"]
