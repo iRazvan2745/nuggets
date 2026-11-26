@@ -30,7 +30,7 @@ jobs:
       - name: Log in to registry
         env:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
           set -euo pipefail
           install -m 0700 -d "$DOCKER_CONFIG"
