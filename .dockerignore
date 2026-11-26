@@ -1,0 +1,8 @@
+.git
+.claude
+bin
+pb_data
+worker-state
+cmd/web/node_modules
+cmd/web/build
+cmd/web/.svelte-kit

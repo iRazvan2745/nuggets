@@ -1,0 +1,52 @@
+name: Build images
+
+on:
+  # No paths filter: both images are the whole app.
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Extra tag to push, e.g. 0.1.0 (sha-* and latest are always pushed)"
+        required: false
+        default: ""
+
+env:
+  # pkg.bar/<name> is the same package as git.irazz.lol/irazz/<name>
+  REGISTRY: pkg.bar
+  DOCKER_CONFIG: /tmp/docker-config
+
+jobs:
+  build:
+    runs-on: fc-2vcpu-4gb
+    container:
+      image: catthehacker/ubuntu:act-22.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Log in to registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          install -m 0700 -d "$DOCKER_CONFIG"
+          echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Build and push
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # one job so the worker build reuses the hub build's go stage
+          for pair in hub:nuggets worker:nuggets-worker; do
+            target=${pair%%:*} image=$REGISTRY/${pair#*:}
+            tags=("$image:sha-${GITHUB_SHA::7}" "$image:latest")
+            [ -z "${EXTRA_TAG:-}" ] || tags+=("$image:$EXTRA_TAG")
+            docker build --target "$target" "${tags[@]/#/--tag=}" .
+            for t in "${tags[@]}"; do docker push "$t"; done
+            printf 'pushed %s\n' "${tags[@]}"
+          done
