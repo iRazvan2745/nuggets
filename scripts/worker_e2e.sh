@@ -25,7 +25,8 @@ post plans "{\"name\":\"bad\",\"instances\":[\"$(jq -r .id <<<$I)\"],\"repositor
 # multi: two paths, ignore + compression policy, and commands around the run
 post plans "$(jq -n --arg i "$(jq -r .id <<<$I)" --arg r "$R" --arg t "$T" '{name:"multi",instances:[$i],repository:$r,paths:["\($t)/m1","\($t)/m2"],schedule:"* * * * *",ignore:["*.tmp"],compression:"zstd",beforeCommand:"touch \($t)/before.ok",afterCommand:"touch \($t)/after.ok"}')" >/dev/null
 
-ALLOW_COMMANDS=true HUB_URL=$H TOKEN=$(jq -r .token <<<$I) STATE_DIR=$T/state $BIN/worker >$T/worker.log 2>&1 & WORKER=$!
+mkdir -p $T/restore
+ALLOW_COMMANDS=true RESTORE_DIR=$T/restore HUB_URL=$H TOKEN=$(jq -r .token <<<$I) STATE_DIR=$T/state $BIN/worker >$T/worker.log 2>&1 & WORKER=$!
 code() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
 allruns() { curl -s "$H/api/collections/runs/records?expand=plan&sort=-created&perPage=200" -H "Authorization: $SU"; }
 # finished runs only, leaving out the abandoned run made by hand below
@@ -63,6 +64,25 @@ check "lists a subfolder" "$(files sub | jq -r '[.entries[].name] | join(",")')"
 curl -s -o $T/big.dl "$H/api/nuggets/runs/$RUN/download?snapshot=$SID&path=sub/big.bin&token=$FT"
 check "downloads a 40 MB file intact" "$(cmp -s $T/src/sub/big.bin $T/big.dl && echo same)" same
 check "path step counts changed files" "$(jq -r '.steps[0].changedFiles' <<<$good)" 2
+IID=$(jq -r .id <<<$I)
+check "snapshots as nuggets@<instance>" "$(kopia --config-file=$T/admin.config snapshot list --all --json | jq -r --arg id "$SID" '.[] | select(.id==$id) | .source.userName + "@" + .source.host')" "nuggets@$IID"
+restore() { curl -s -X POST "$H/api/nuggets/runs/$RUN/restore?snapshot=$SID&path=$1" -H "Authorization: $SU"; }
+target=$(restore a.txt | jq -r .target)
+check "restores a file to RESTORE_DIR" "$(case $target in $T/restore/*) cat $target;; esac)" hello
+target=$(restore sub | jq -r .target)
+check "restores a folder to RESTORE_DIR" "$(cmp -s $T/src/sub/big.bin $target/big.bin && echo same)" same
+check "restore needs a superuser" "$(code -X POST "$H/api/nuggets/runs/$RUN/restore?snapshot=$SID&path=a.txt")" 401
+check "health check starts on the instance" "$(curl -s -X POST $H/api/nuggets/repositories/$R/health -H "Authorization: $SU" | jq -r .instance)" e2e
+repo() { curl -s $H/api/collections/repositories/records/$R -H "Authorization: $SU"; }
+for i in $(seq 120); do [ "$(repo | jq -r .healthAt)" != "" ] && break; sleep 0.5; done
+check "health check ran clean" "$(repo | jq -r '.healthError')" ""
+check "health check measured storage" "$(repo | jq -r '.storedSize > 0')" true
+# the admin client that created the repository owns maintenance and keeps it on schedule: left alone
+check "maintenance owner left alone" "$(repo | jq -r .maintenanceOwner)" "$(kopia --config-file=$T/admin.config maintenance info --json | jq -r .owner)"
+check "health results don't bump the repository" "$(repo | jq -r '.updated == .created')" true
+sched=$(curl -s $H/api/nuggets/schedule -H "Authorization: $SU")
+check "schedule has a next run" "$(jq -r --arg p "$(jq -r .plan <<<$good)" '.[$p].next != ""' <<<$sched)" true
+check "running plans aren't overdue" "$(jq -r --arg p "$(jq -r .plan <<<$good)" '.[$p].overdue | length' <<<$sched)" 0
 # a worker that restarts mid-run can't finish it: its next start fails the run
 TOK1=$(jq -r .token <<<$I)
 STUCK=$(curl -s -X POST $H/api/worker/runs -H "Authorization: Bearer $TOK1" -H 'Content-Type: application/json' -d "{\"plan\":\"$(jq -r .plan <<<$good)\",\"status\":\"running\",\"startedAt\":\"2026-11-26 10:00:00Z\"}" | jq -r .id)

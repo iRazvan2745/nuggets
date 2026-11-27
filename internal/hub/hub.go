@@ -42,11 +42,17 @@ func Register(app core.App) {
 		return e.Next()
 	})
 
+	// hub's local time, like plan schedules on workers; containers are UTC. Not 03:00, the plan form's
+	// default schedule, so maintenance and verify don't compete with most snapshots.
+	app.Cron().MustAdd("nuggetsHealth", "30 4 * * *", func() { r.healthAll(app) })
+	app.Cron().MustAdd("nuggetsStuckRuns", "*/5 * * * *", func() { r.failStuckRuns(app) })
+
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		w := se.Router.Group("/api/worker")
 		w.GET("/plans", workerPlans)
 		w.POST("/runs", workerCreateRun)
 		w.PATCH("/runs/{id}", workerUpdateRun)
+		w.POST("/repositories/{id}/health", workerHealth)
 		w.GET("/events", r.events)
 		w.POST("/jobs/{id}", r.reply).Bind(apis.BodyLimit(0)) // downloads are as big as the files
 
@@ -56,6 +62,9 @@ func Register(app core.App) {
 		n.POST("/runs/{id}/stop", r.stopRun).Bind(apis.RequireSuperuserAuth())
 		n.GET("/repositories/{id}/status", r.repositoryJob("check", time.Minute)).Bind(apis.RequireSuperuserAuth())
 		n.POST("/repositories/{id}/init", r.repositoryJob("init", 2*time.Minute)).Bind(apis.RequireSuperuserAuth())
+		n.POST("/repositories/{id}/health", r.healthNow).Bind(apis.RequireSuperuserAuth())
+		n.POST("/runs/{id}/restore", r.restore).Bind(apis.RequireSuperuserAuth())
+		n.GET("/schedule", r.schedule).Bind(apis.RequireSuperuserAuth())
 		n.GET("/runs/{id}/download", r.download) // checks its own auth, see download
 		n.GET("/version", func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, map[string]string{"version": version.Version})

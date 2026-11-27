@@ -15,6 +15,12 @@ export interface Instance extends RecordModel {
 export interface Repository extends RecordModel {
 	name: string;
 	connectToken: string;
+	verifyFilesPercent: number; // share of files the daily verify downloads and checks; 0 checks only that data exists
+	// the last health check (maintenance, verify, storage size), written by a worker without bumping `updated`
+	healthAt: string; // '' until the first one
+	healthError: string; // one line per failed step; '' when all went well
+	storedSize: number; // bytes in storage, deduplicated and compressed; 0 until measured
+	maintenanceOwner: string; // user@host that runs maintenance; nuggets@<instance id> when nuggets does
 	created: string;
 	updated: string;
 }
@@ -26,6 +32,7 @@ export interface Plan extends RecordModel {
 	paths: string[];
 	schedule: string;
 	paused: boolean; // the schedule doesn't fire; snapshot now still runs it
+	catchUp: boolean; // run once after a worker restart if the schedule fired while it was down
 	// kopia policy, set on every path; "" / false / [] inherit kopia's defaults
 	ignore: string[];
 	compression: string;
@@ -87,6 +94,12 @@ export interface Step {
 	fileCount?: number;
 	changedFiles?: number; // new or modified files; absent on older runs
 	progress?: string; // kopia's latest progress line while a path snapshots
+}
+
+/** A plan's schedule as the hub works it out (GET /api/nuggets/schedule, by plan id). */
+export interface PlanSchedule {
+	next: string; // the next fire; '' when paused or none within a year
+	overdue: { instance: string; lastRun: string }[]; // online instances that missed the last two runs
 }
 
 /** A directory entry from kopia's listing (GET /api/nuggets/runs/{id}/files). */

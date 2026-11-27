@@ -1,15 +1,19 @@
-
 x-worker-env: &worker-env
   HUB_URL: http://nuggets.internal:8090
   # lets plans run their before/after commands inside this container
   ALLOW_COMMANDS: false
+  # restores from the dashboard go here, each into a new folder; needs the read-write mount below
+  # RESTORE_DIR: /restore
 
 x-worker: &worker
   image: pkg.bar/nuggets-worker:latest
   restart: unless-stopped
   volumes:
-    # plan paths are container paths: back up /host/<path>; read-only, restores are zip downloads
+    # plan paths are container paths: back up /host/<path>; read-only, restores go to RESTORE_DIR
     - /:/host:ro
+    # kopia connections, caches, and the last schedule check (for plans that catch up after a restart)
+    - nuggets-worker-state:/state
+    # - /srv/restore:/restore
 
 services:
   nuggets:
@@ -28,3 +32,4 @@ services:
 
 volumes:
   nuggets-data: {}
+  nuggets-worker-state: {}

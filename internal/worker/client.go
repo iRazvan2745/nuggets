@@ -29,7 +29,8 @@ type Plan struct {
 	Name     string   `json:"name"`
 	Paths    []string `json:"paths"`
 	Schedule string   `json:"schedule"`
-	Paused   bool     `json:"paused"` // the schedule doesn't fire; snapshot now still runs it
+	Paused   bool     `json:"paused"`  // the schedule doesn't fire; snapshot now still runs it
+	CatchUp  bool     `json:"catchUp"` // run once after a restart if the schedule fired while the worker was down
 	// kopia policy options, set on every path
 	Ignore           []string `json:"ignore"`
 	Compression      string   `json:"compression"`
@@ -220,6 +221,18 @@ func (c *Client) ReportRun(ctx context.Context, r Run) (string, error) {
 // UpdateRun moves an unfinished run along: started, a step done, finished.
 func (c *Client) UpdateRun(ctx context.Context, id string, r Run) error {
 	return c.do(ctx, http.MethodPatch, "/api/worker/runs/"+url.PathEscape(id), r, nil)
+}
+
+// Health is what a health check of a repository found: maintenance, verify and storage size.
+type Health struct {
+	Error            string `json:"error"`            // each failed step's error, one per line; "" if all went well
+	MaintenanceOwner string `json:"maintenanceOwner"` // user@host that runs maintenance, as it is after the check
+	StoredSize       int64  `json:"storedSize"`       // bytes in storage; 0 if unknown
+}
+
+// ReportHealth sends a repository health check's results.
+func (c *Client) ReportHealth(ctx context.Context, repository string, h Health) error {
+	return c.do(ctx, http.MethodPost, "/api/worker/repositories/"+url.PathEscape(repository)+"/health", h, nil)
 }
 
 // requestTimeout bounds every hub call so a hung hub can't stall scheduling.

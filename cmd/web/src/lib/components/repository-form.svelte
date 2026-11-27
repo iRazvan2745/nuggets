@@ -14,6 +14,8 @@
     // svelte-ignore state_referenced_locally (the form owns its copy once opened)
     let name = $state(repository?.name ?? '');
     // svelte-ignore state_referenced_locally
+    let verifyFilesPercent = $state(repository?.verifyFilesPercent ?? 0);
+    // svelte-ignore state_referenced_locally
     const current = repository ? decodeToken(repository.connectToken) : null;
     const old = current?.storage.type === 's3' ? current.storage.config : {};
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -57,7 +59,7 @@
         errors = {};
         try {
             const t = token();
-            const data = t ? { name, connectToken: t } : { name };
+            const data = t ? { name, verifyFilesPercent, connectToken: t } : { name, verifyFilesPercent };
             const saved = repository
                 ? await pb.collection('repositories').update(repository.id, data)
                 : await pb.collection('repositories').create(data);
@@ -187,6 +189,27 @@
     {#if errors.connectToken}<p role="alert" class="text-xs text-destructive">
             {errors.connectToken}
         </p>{/if}
+
+    <label class="field">
+        <span>Verify files <span class="text-muted-foreground">(% of files, daily)</span></span>
+        <input
+            type="number"
+            min="0"
+            max="100"
+            step="0.1"
+            bind:value={verifyFilesPercent}
+            class="font-mono"
+            aria-invalid={!!errors.verifyFilesPercent}
+        />
+        <span class="text-xs text-muted-foreground">
+            The daily health check always checks every snapshot's data is in storage. It also downloads and
+            decrypts this share of the files, picked at random, which costs egress on cloud storage. 0 checks
+            only that the data exists.
+        </span>
+        {#if errors.verifyFilesPercent}<p role="alert" class="text-xs text-destructive">
+                {errors.verifyFilesPercent}
+            </p>{/if}
+    </label>
 
     {#if errors.form}<p role="alert" class="text-xs text-destructive">{errors.form}</p>{/if}
 

@@ -1,4 +1,4 @@
-import type { FileEntry, Run, TypedPocketBase } from './types';
+import type { FileEntry, PlanSchedule, Run, TypedPocketBase } from './types';
 
 export function listInstances(pb: TypedPocketBase) {
 	return pb.collection('instances').getFullList({ sort: 'name' });
@@ -97,7 +97,32 @@ export async function previousRun(pb: TypedPocketBase, run: Run) {
 	return list.items[0] ?? null;
 }
 
-/** Whether a repository's storage holds a kopia repository, checked live by a connected worker. */
+/** Has the instance that made the run write a file or folder from its snapshot to its RESTORE_DIR. */
+export function restoreOnInstance(
+	pb: TypedPocketBase,
+	run: string,
+	snapshot: string,
+	path: string
+) {
+	return pb.send<{ target: string }>(`/api/nuggets/runs/${run}/restore`, {
+		method: 'POST',
+		query: { snapshot, path },
+		requestKey: null // several restores may run at once
+	});
+}
+
+/** Each plan's next run and the online instances that missed its last two, by plan id. */
+export function getSchedule(pb: TypedPocketBase) {
+	return pb.send<Record<string, PlanSchedule>>('/api/nuggets/schedule', {});
+}
+
+/** Starts a repository health check on one of its instances; the results land on the repository. */
+export function repositoryHealthNow(pb: TypedPocketBase, id: string) {
+	return pb.send<{ instance: string }>(`/api/nuggets/repositories/${id}/health`, {
+		method: 'POST'
+	});
+}
+
 /** Stops a pending or running run; its end arrives over realtime. */
 export function stopRun(pb: TypedPocketBase, id: string) {
 	return pb.send(`/api/nuggets/runs/${id}/stop`, { method: 'POST' });

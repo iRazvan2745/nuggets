@@ -91,7 +91,7 @@ func (r *relay) stopRun(e *core.RequestEvent) error {
 	return e.NoContent(http.StatusNoContent)
 }
 
-var hexID =regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+var hexID = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 
 // snapshotRequest checks a browser's ?snapshot=&path= against the run; both end up as kopia arguments.
 func snapshotRequest(e *core.RequestEvent) (run *core.Record, repository, snapshot, rel string, err error) {
@@ -215,4 +215,25 @@ func (r *relay) repositoryJob(kind string, timeout time.Duration) func(*core.Req
 		}
 		return e.Error(http.StatusServiceUnavailable, "no instance is online to reach the storage", nil)
 	}
+}
+
+// restoreTimeout matches the worker's: restores to disk are for what's too big to download.
+const restoreTimeout = 24 * time.Hour
+
+// restore has the instance that made the run write a file or folder from one of its snapshots to its
+// RESTORE_DIR, and returns {"target": path} on that machine.
+// shortcut: the browser request waits for the whole restore; if it gives up (closed tab, proxy timeout)
+// the restore still finishes on the worker, only the reply is lost. Report progress like runs if that hurts.
+func (r *relay) restore(e *core.RequestEvent) error {
+	run, repo, snapshot, rel, err := snapshotRequest(e)
+	if err != nil {
+		return err
+	}
+	reply, finish, err := r.ask(e, run.GetString("instance"),
+		map[string]any{"kind": "restore", "repository": repo, "snapshot": snapshot, "path": rel}, restoreTimeout)
+	if err != nil {
+		return askErr(e, err)
+	}
+	defer finish()
+	return pipe(e, reply, nil)
 }

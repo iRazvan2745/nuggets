@@ -37,6 +37,7 @@
 	let form = $state({
 		name: plan?.name ?? '',
 		schedule: plan?.schedule ?? '0 3 * * *',
+		catchUp: plan?.catchUp ?? false,
 		compression: plan?.compression ?? '',
 		ignoreFileErrors: plan?.ignoreFileErrors ?? false,
 		ignoreDirErrors: plan?.ignoreDirErrors ?? false,
@@ -138,6 +139,17 @@
 		</span>
 		<input required bind:value={form.schedule} class="font-mono" aria-invalid={!!errors.schedule} />
 		{@render error('schedule')}
+	</label>
+
+	<label class="flex items-start gap-2">
+		<input type="checkbox" bind:checked={form.catchUp} class="mt-0.5" />
+		<span>
+			Catch up after a restart
+			<span class="block text-xs text-muted-foreground">
+				If the schedule fired while the worker was stopped (up to a day back), run once when it
+				starts. Runs missed during sleep are always caught up.
+			</span>
+		</span>
 	</label>
 
 	<label class="field">

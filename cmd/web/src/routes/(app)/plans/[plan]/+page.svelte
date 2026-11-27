@@ -5,10 +5,19 @@
 	import RunHistory from '#lib/components/run-history.svelte';
 	import Pause from '@lucide/svelte/icons/pause';
 	import Play from '@lucide/svelte/icons/play';
-	import { getPlan, snapshotNow } from '#lib/pb/collections.ts';
+	import { getPlan, getSchedule, snapshotNow } from '#lib/pb/collections.ts';
+	import { pbDate } from '#lib/format.ts';
 	import { pb } from '#lib/pb/superuser.ts';
 
 	const id = $derived(page.params.plan ?? '');
+
+	// shares the overview's request
+	const schedule = createQuery(() => ({
+		queryKey: ['schedule'],
+		queryFn: () => getSchedule(pb),
+		refetchInterval: 60_000
+	}));
+	const nextFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 	const plan = createQuery(() => ({
 		queryKey: ['plans', id],
@@ -79,7 +88,10 @@
 					{#if p.paused}<span
 							class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-500"
 							>paused</span
-						>{/if}
+						>{:else if schedule.data?.[p.id]?.next}
+						· next run {nextFmt.format(pbDate(schedule.data[p.id].next) ?? 0)}
+						{#if p.catchUp}<span class="text-xs">(catches up after restarts)</span>{/if}
+					{/if}
 				</p>
 				<p class="text-sm text-muted-foreground">
 					Runs on
@@ -90,6 +102,12 @@
 						>
 					{/each}
 				</p>
+				{#each schedule.data?.[p.id]?.overdue ?? [] as o (o.instance)}
+					<p role="status" class="text-sm text-amber-500">
+						{p.expand?.instances?.find((i) => i.id === o.instance)?.name ?? o.instance} missed the last
+						2 scheduled runs; it's online, so check its worker log and timezone.
+					</p>
+				{/each}
 			</div>
 			<div class="flex flex-col items-end gap-2">
 				<div class="flex gap-2">

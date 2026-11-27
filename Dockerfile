@@ -6,6 +6,8 @@ WORKDIR /web
 COPY cmd/web/package.json cmd/web/pnpm-lock.yaml cmd/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY cmd/web/ ./
+# tests gate the image: a failing test fails the build, so nothing is pushed
+RUN pnpm test
 RUN pnpm build
 
 FROM golang:1.27-alpine AS go
@@ -13,6 +15,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+# kopia too, so its wrapper tests run against the real binary instead of skipping
+COPY --from=kopia/kopia:0.23.1 /usr/bin/kopia /usr/local/bin/kopia
+RUN CGO_ENABLED=0 go test ./...
 # CI passes a date version like 2026.11-3 (see internal/version); hub and worker from one commit match
 ARG VERSION=dev
 # pocketbase's sqlite driver is pure Go, so both binaries are static

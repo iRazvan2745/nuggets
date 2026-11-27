@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,21 +26,28 @@ const tickInterval = 30 * time.Second
 // jobTimeout bounds one browse or download job, including sending its result.
 const jobTimeout = 30 * time.Minute
 
+// restoreTimeout bounds a restore to disk, which is for what's too big to download.
+const restoreTimeout = 24 * time.Hour
+
 // Worker runs one instance's plans: it keeps kopia in sync with the hub and snapshots on schedule.
 type Worker struct {
 	hub      *Client
 	stateDir string
 	// AllowCommands lets plans run shell commands on this machine; off unless the operator opts in.
 	AllowCommands bool
+	// RestoreDir is where restores from the dashboard are written; "" refuses them.
+	RestoreDir string
 
+	self    string            // this instance's id, from the hub's hello; kopia snapshots as nuggets@<self>
 	plans   []Plan            // last plans pushed; kept while the hub is unreachable
 	applied map[string]string // "repo:<id>" / "plan:<id>" -> version last applied to kopia
 	repoErr map[string]error  // repo id -> why its last connect failed, for runs to show
 
-	mu      sync.Mutex
-	running map[string]*active // plan id -> its snapshot in flight
-	wg      sync.WaitGroup
-	roots   sync.Map // snapshot id -> root object id; snapshots never change
+	mu       sync.Mutex
+	running  map[string]*active // plan id -> its snapshot in flight
+	checking map[string]bool    // repo id -> its health check is in flight
+	wg       sync.WaitGroup
+	roots    sync.Map // snapshot id -> root object id; snapshots never change
 }
 
 // New creates a worker keeping kopia configs (and their password files) in stateDir.
@@ -46,7 +55,7 @@ func New(hub *Client, stateDir string) (*Worker, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, repoErr: map[string]error{}, running: map[string]*active{}}, nil
+	return &Worker{hub: hub, stateDir: stateDir, applied: map[string]string{}, repoErr: map[string]error{}, running: map[string]*active{}, checking: map[string]bool{}}, nil
 }
 
 // active is a snapshot in flight.
@@ -71,6 +80,8 @@ func (w *Worker) Run(ctx context.Context) {
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	last := time.Now()
+	// catch-up plans also get the fires since the previous process's last tick
+	since := w.lastTick()
 	for {
 		select {
 		case <-ctx.Done():
@@ -82,8 +93,12 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ticker.C:
 			w.reconcile(ctx) // retries what failed; a no-op otherwise
 			t := time.Now()
-			w.startDue(ctx, last, t)
+			w.startDue(ctx, last, t, since)
 			last = t
+			if w.plans != nil { // until the hub's first plans arrive, keep since for them
+				since = time.Time{}
+				w.saveTick(t)
+			}
 		}
 	}
 }
@@ -126,7 +141,21 @@ func (w *Worker) handle(ctx context.Context, ev hubEvent) {
 			return
 		}
 		w.plans = plans
+		if w.self == "" {
+			log.Println("the hub sent no hello, so it's older than this worker; upgrade it: nothing connects until then")
+		}
 		w.reconcile(ctx)
+	case "hello": // sent before plans
+		var msg struct{ Instance string }
+		json.Unmarshal(ev.data, &msg)
+		w.self = msg.Instance
+	case "health": // daily from the hub, or "run now" on the repository's page
+		var msg struct {
+			Repository         string
+			VerifyFilesPercent float64
+		}
+		json.Unmarshal(ev.data, &msg)
+		w.health(ctx, msg.Repository, msg.VerifyFilesPercent)
 	case "snapshot": // "snapshot now" from the dashboard
 		var msg struct{ Plan, Run string }
 		json.Unmarshal(ev.data, &msg)
@@ -189,7 +218,11 @@ type Job struct {
 
 // job runs a job into a temp file and sends it to the hub; on failure the hub gets the error instead.
 func (w *Worker) job(ctx context.Context, j Job) {
-	ctx, cancel := context.WithTimeout(ctx, jobTimeout)
+	timeout := jobTimeout
+	if j.Kind == "restore" {
+		timeout = restoreTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// shortcut: the whole result lands on disk first, so its length is known and a broken upload
 	// can't pass as a complete download; stream it if worker disk space becomes the limit
@@ -252,6 +285,26 @@ func (w *Worker) runJob(ctx context.Context, j Job, out string) (string, error) 
 		}
 		return base + "/" + j.Path
 	}
+	if j.Kind == "restore" {
+		if w.RestoreDir == "" {
+			return "", errors.New("this instance doesn't restore to disk; set RESTORE_DIR on its worker to a writable folder")
+		}
+		base := path.Base("/" + j.Path)
+		if j.Path == "" {
+			base = j.Snapshot
+		}
+		// a new folder each time, so a restore never overwrites anything
+		dir, err := os.MkdirTemp(w.RestoreDir, time.Now().Format("20060102-150405")+"-")
+		if err != nil {
+			return "", err
+		}
+		target := filepath.Join(dir, base)
+		if err := repo.Restore(ctx, inside(j.Snapshot), target); err != nil {
+			return "", fmt.Errorf("restoring to %s: %w", target, err)
+		}
+		b, _ := json.Marshal(map[string]string{"target": target})
+		return "application/json", os.WriteFile(out, b, 0o600)
+	}
 	if j.Kind == "zip" {
 		return "application/zip", repo.RestoreZip(ctx, inside(j.Snapshot), out)
 	}
@@ -286,10 +339,24 @@ func (w *Worker) repo(id string) kopia.Repo {
 
 // reconcile connects changed repos and sets policies of changed plans; failures retry on the next tick.
 func (w *Worker) reconcile(ctx context.Context) {
+	if w.self == "" {
+		return // without our name, snapshots would land under the machine's hostname
+	}
 	for _, p := range w.plans {
 		r := p.Expand.Repository
 		if w.applied["repo:"+r.ID] != r.Updated {
+			// connect resets user@host until set-client: a snapshot starting in between would land under
+			// the OS hostname, so wait for this repository's runs to end (the next tick retries)
+			if w.repoBusy(r.ID) {
+				continue
+			}
 			if err := w.repo(r.ID).Connect(ctx, r.ConnectToken); err != nil {
+				log.Printf("repo %s: %v", r.Name, err)
+				w.repoErr[r.ID] = err
+				continue
+			}
+			// before any policy or snapshot: both are keyed by user@host, which connect just reset
+			if err := w.repo(r.ID).SetClient(ctx, "nuggets", w.self); err != nil {
 				log.Printf("repo %s: %v", r.Name, err)
 				w.repoErr[r.ID] = err
 				continue
@@ -332,7 +399,8 @@ func policyVersion(p Plan) string {
 	return p.Updated + "|" + p.Expand.Repository.Updated
 }
 
-func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
+// startDue starts the plans whose schedule fired in (from, to]; catch-up plans from since instead, if earlier.
+func (w *Worker) startDue(ctx context.Context, from, to, since time.Time) {
 	for _, p := range w.plans {
 		if p.Paused {
 			continue
@@ -342,7 +410,11 @@ func (w *Worker) startDue(ctx context.Context, from, to time.Time) {
 			log.Printf("plan %s: %v", p.Name, err)
 			continue
 		}
-		if dueBetween(s, from, to) {
+		start := from
+		if p.CatchUp && !since.IsZero() && since.Before(from) {
+			start = since
+		}
+		if dueBetween(s, start, to) {
 			w.snapshot(ctx, p, "")
 		}
 	}
@@ -462,4 +534,16 @@ func (w *Worker) finish(ctx context.Context, p Plan, id string, run Run) {
 		case <-ctx.Done():
 		}
 	}
+}
+
+// repoBusy reports whether a plan using the repository is snapshotting.
+func (w *Worker) repoBusy(repo string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, p := range w.plans {
+		if p.Expand.Repository.ID == repo && w.running[p.ID] != nil {
+			return true
+		}
+	}
+	return false
 }

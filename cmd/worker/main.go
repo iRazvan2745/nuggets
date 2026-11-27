@@ -29,6 +29,12 @@ func main() {
 		log.Println("plan commands enabled (ALLOW_COMMANDS=true)")
 	}
 
+	// Restores from the dashboard write here, each into a new folder; unset, only downloads work.
+	w.RestoreDir = os.Getenv("RESTORE_DIR")
+	if w.RestoreDir != "" {
+		log.Println("restores go to", w.RestoreDir)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	w.Run(ctx)

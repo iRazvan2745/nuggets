@@ -285,3 +285,70 @@ func (r Repo) RestoreZip(ctx context.Context, source, target string) error {
 	_, err := r.run(ctx, "", "restore", source, target, "--mode=zip")
 	return err
 }
+
+// SetClient sets the user@host this connection snapshots as. kopia names snapshot sources (and their
+// policies and retention) after it, defaulting to the OS user and hostname, which a recreated
+// container changes. Connect resets it, so call it after every Connect.
+func (r Repo) SetClient(ctx context.Context, username, hostname string) error {
+	_, err := r.run(ctx, "", "repository", "set-client", "--username="+username, "--hostname="+hostname)
+	return err
+}
+
+// Maintenance is who runs the repository's maintenance and when its next full maintenance is due.
+type Maintenance struct {
+	Owner    string // user@host; "" if nobody claimed it yet (the first snapshot does)
+	Schedule struct {
+		NextFullMaintenance time.Time `json:"nextFullMaintenance"`
+	} `json:"schedule"`
+}
+
+// MaintenanceInfo reads the repository's maintenance owner and schedule.
+func (r Repo) MaintenanceInfo(ctx context.Context) (Maintenance, error) {
+	var m Maintenance
+	out, err := r.run(ctx, "", "maintenance", "info", "--json")
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(out, &m); err != nil {
+		return m, fmt.Errorf("parse maintenance info: %w", err)
+	}
+	return m, nil
+}
+
+// Maintain makes this connection the maintenance owner and runs full maintenance, which is what
+// deletes the data of snapshots that retention expired.
+func (r Repo) Maintain(ctx context.Context) error {
+	if _, err := r.run(ctx, "", "maintenance", "set", "--owner=me"); err != nil {
+		return err
+	}
+	_, err := r.run(ctx, "", "maintenance", "run", "--full")
+	return err
+}
+
+// Verify checks that every snapshot's data is in storage, and downloads and checks percent% of the files.
+func (r Repo) Verify(ctx context.Context, percent float64) error {
+	_, err := r.run(ctx, "", "snapshot", "verify", "--verify-files-percent="+strconv.FormatFloat(percent, 'f', -1, 64))
+	return err
+}
+
+// StoredSize is the bytes the repository takes in storage: deduplicated, compressed, encrypted.
+func (r Repo) StoredSize(ctx context.Context) (int64, error) {
+	out, err := r.run(ctx, "", "blob", "stats", "--raw")
+	if err != nil {
+		return 0, err
+	}
+	m := blobTotal.FindSubmatch(out)
+	if m == nil {
+		return 0, fmt.Errorf("blob stats: no total in %q", out)
+	}
+	return strconv.ParseInt(string(m[1]), 10, 64)
+}
+
+var blobTotal = regexp.MustCompile(`(?m)^Total: (\d+)$`)
+
+// Restore writes a snapshot's directory or file (snapshot id, optionally /sub/path) to target, whose
+// parent must exist.
+func (r Repo) Restore(ctx context.Context, source, target string) error {
+	_, err := r.run(ctx, "", "restore", source, target)
+	return err
+}

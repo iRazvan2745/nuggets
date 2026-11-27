@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { createQuery } from '@tanstack/svelte-query';
+	import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
 	import Download from '@lucide/svelte/icons/download';
 	import FileIcon from '@lucide/svelte/icons/file';
 	import Folder from '@lucide/svelte/icons/folder';
-	import { downloadUrl, listFiles } from '#lib/pb/collections.ts';
+	import { confirm } from '@ui-sdk/svelte/alert-dialog';
+	import { downloadUrl, listFiles, restoreOnInstance } from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
 	import { formatBytes } from '#lib/format.ts';
 
@@ -43,6 +45,29 @@
 			downloadError = (e as Error).message;
 		}
 	}
+	// restores to the instance's disk, for what's too big to download; one message per restore
+	let restores = $state<{ id: number; text: string; ok?: boolean }[]>([]);
+	let restoreSeq = 0;
+	async function restore(p: string) {
+		const label = p || roots[rootIndex]?.label || 'the snapshot';
+		const yes = await confirm({
+			title: `Restore ${label} on the instance?`,
+			description:
+				'The instance that made this run writes it to a new folder in its RESTORE_DIR; nothing there is overwritten. Big restores take a while: if you leave this page, the restore still finishes.',
+			confirmLabel: 'Restore'
+		});
+		if (!yes) return;
+		const entry = { id: restoreSeq++, text: `Restoring ${label}…` };
+		restores.push(entry);
+		const set = (text: string, ok: boolean) =>
+			(restores = restores.map((r) => (r.id === entry.id ? { ...r, text, ok } : r)));
+		try {
+			const { target } = await restoreOnInstance(pb, run, snapshot, p);
+			set(`Restored ${label} to ${target}`, true);
+		} catch (e) {
+			set(`Restoring ${label} failed: ${(e as Error).message}`, false);
+		}
+	}
 	// kopia's times have nanoseconds; not every engine parses more than milliseconds
 	const mtime = (s: string) => new Date(s.replace(/(\.\d{3})\d+/, '$1'));
 	const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -68,7 +93,10 @@
 
 	<div class="overflow-hidden rounded-lg border text-sm">
 		<div class="flex items-center justify-between gap-2 border-b bg-card px-3 py-2">
-			<nav aria-label="Folder" class="flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs">
+			<nav
+				aria-label="Folder"
+				class="flex min-w-0 flex-1 flex-wrap items-center gap-1 font-mono text-xs"
+			>
 				<button type="button" class="hover:underline" onclick={() => (path = '')}>
 					{roots[rootIndex]?.label}
 				</button>
@@ -90,8 +118,27 @@
 			>
 				<Download class="size-3.5" aria-hidden="true" /> Download folder
 			</button>
+			<button
+				type="button"
+				onclick={() => restore(path)}
+				class="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs hover:bg-muted"
+				title="Write this folder to the instance's RESTORE_DIR"
+			>
+				<ArchiveRestore class="size-3.5" aria-hidden="true" /> Restore on instance
+			</button>
 		</div>
 
+		{#each restores as r (r.id)}
+			<p
+				role="status"
+				class={[
+					'border-b px-3 py-2 break-words',
+					r.ok === false ? 'text-destructive' : r.ok ? '' : 'text-muted-foreground'
+				]}
+			>
+				{r.text}
+			</p>
+		{/each}
 		{#if downloadError}
 			<p role="alert" class="border-b px-3 py-2 text-destructive">{downloadError}</p>
 		{/if}
@@ -129,8 +176,17 @@
 							<td class="hidden p-2 whitespace-nowrap text-muted-foreground sm:table-cell">
 								{dateFmt.format(mtime(f.mtime))}
 							</td>
-							<td class="w-10 p-2 pr-3">
+							<td class="p-2 pr-3 whitespace-nowrap">
 								{#if f.type === 'd' || f.type === 'f'}
+									<button
+										type="button"
+										onclick={() => restore(join(f.name))}
+										class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+										aria-label={`Restore ${f.name} on the instance`}
+										title="Restore on the instance"
+									>
+										<ArchiveRestore class="size-4" aria-hidden="true" />
+									</button>
 									<button
 										type="button"
 										onclick={() => download(join(f.name), f.type === 'd' ? 'dir' : 'file')}

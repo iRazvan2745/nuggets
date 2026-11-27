@@ -164,8 +164,12 @@ func (r *relay) events(e *core.RequestEvent) error {
 			return err
 		}
 	}
-	if err := write("plans", plans); err != nil {
+	// before plans: the worker names its kopia snapshot source after its instance, so it waits for this
+	if err := write("hello", map[string]string{"instance": inst.Id}); err != nil {
 		return nil // worker went away
+	}
+	if err := write("plans", plans); err != nil {
+		return nil
 	}
 	// a worker that just started has lost whatever it was running
 	if e.Request.URL.Query().Get("fresh") != "" {

@@ -4,7 +4,14 @@
 	import MainSidebar from '#lib/components/main-sidebar.svelte';
 	import RunHistory from '#lib/components/run-history.svelte';
 	import RunProgress from '#lib/components/run-progress.svelte';
-	import { hubVersion, listInstances, listPlans, listRuns } from '#lib/pb/collections.ts';
+	import {
+		getSchedule,
+		hubVersion,
+		listInstances,
+		listPlans,
+		listRepositories,
+		listRuns
+	} from '#lib/pb/collections.ts';
 	import { pb } from '#lib/pb/superuser.ts';
 	import {
 		ago,
@@ -59,7 +66,35 @@
 	);
 	const hub = createQuery(() => ({ queryKey: ['version'], queryFn: () => hubVersion(pb) }));
 	const outdated = $derived((instances.data ?? []).filter((i) => isOutdated(i, hub.data)));
-	const attention = $derived(failing.length + offline.length + never.length + outdated.length);
+	const schedule = createQuery(() => ({
+		queryKey: ['schedule'],
+		queryFn: () => getSchedule(pb),
+		refetchInterval: 60_000
+	}));
+	// plans an online instance stopped running: it missed the last two scheduled runs
+	const overdue = $derived(
+		(plans.data ?? []).flatMap((p) =>
+			(schedule.data?.[p.id]?.overdue ?? []).map((o) => ({
+				plan: p,
+				id: o.instance,
+				instance: instances.data?.find((i) => i.id === o.instance)?.name ?? o.instance,
+				lastRun: o.lastRun
+			}))
+		)
+	);
+	const repositories = createQuery(() => ({
+		queryKey: ['repositories'],
+		queryFn: () => listRepositories(pb)
+	}));
+	const unhealthy = $derived((repositories.data ?? []).filter((r) => r.healthError));
+	const attention = $derived(
+		failing.length +
+			offline.length +
+			never.length +
+			outdated.length +
+			overdue.length +
+			unhealthy.length
+	);
 	const error = $derived(instances.error ?? plans.error ?? runs.error);
 
 	const name = (r: Run) =>
@@ -200,6 +235,38 @@
 										>
 											{r.error}
 										</span>
+									</a>
+								</li>
+							{/each}
+							{#each overdue as o (`${o.plan.id}/${o.id}`)}
+								<li>
+									<a
+										href={resolve('/(app)/plans/[plan]', { plan: o.plan.id })}
+										class="flex items-center gap-3 p-3 hover:bg-muted"
+									>
+										<span class="text-amber-500" aria-hidden="true">◷</span>
+										<span class="shrink-0 font-medium">{o.plan.name} @ {o.instance}</span>
+										<span class="text-muted-foreground">
+											missed its last 2 scheduled runs · {o.lastRun
+												? `last ran ${ago(pbDate(o.lastRun), now)}`
+												: 'never ran'}
+										</span>
+									</a>
+								</li>
+							{/each}
+							{#each unhealthy as repo (repo.id)}
+								<li>
+									<a
+										href={resolve('/(app)/repositories/[repository]', { repository: repo.id })}
+										class="flex items-center gap-3 p-3 hover:bg-muted"
+									>
+										<span class="text-destructive" aria-hidden="true">!</span>
+										<span class="shrink-0 font-medium">{repo.name}</span>
+										<span class="shrink-0 text-muted-foreground">health check failed</span>
+										<span
+											class="min-w-0 truncate font-mono text-xs text-muted-foreground"
+											title={repo.healthError}>{repo.healthError}</span
+										>
 									</a>
 								</li>
 							{/each}
