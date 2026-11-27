@@ -1,10 +1,10 @@
 # <img src="cmd/web/static/nugget.png" alt="" height="40" align="texttop"> Nuggets
 
-Nuggets is a lightweight backup manager powered by kopia. Its architecture is inspired by Beszel.
-
 <p align="center"><img src="https://cdn.bru.s3.irazz.lol/projects/nuggets/nuggets-overview.png" alt="Nuggets dashboard"></p>
 
-A **hub** (PocketBase + web dashboard) holds repositories and backup plans. A **worker** runs on each machine you back up, picks up its plans from the hub, and runs kopia. Workers do not require a port to be opened.
+Nuggets is a lightweight backup manager powered by kopia. Its architecture is inspired by Beszel.
+
+It's composed of a **hub** (PocketBase + web dashboard) holds repositories and backup plans and a **worker** runs on each machine you back up, picks up its plans from the hub, and runs kopia. Workers do not require a port to be opened.
 
 ## Run
 
