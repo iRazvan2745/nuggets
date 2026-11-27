@@ -1,6 +1,6 @@
 # <img src="cmd/web/static/nugget.png" alt="" height="40" align="texttop"> Nuggets
 
-<p align="center"><img src="https://cdn.bru.s3.irazz.lol/projects/nuggets/nuggets-overview.png" alt="Nuggets dashboard"></p>
+<p align="center"><img src="https://bru.s3.irazz.lol/cdn/projects/nuggets/nuggets-overview.png" alt="Nuggets dashboard"></p>
 
 Nuggets is a lightweight backup manager powered by kopia. Its architecture is inspired by Beszel.
 
